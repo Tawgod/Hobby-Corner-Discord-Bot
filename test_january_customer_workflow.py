@@ -10,15 +10,16 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.guild = '123456789012345678'
         self.uid = '123456789012345679'
         self.interaction = NS(guild_id=int(self.guild), id=123456789012345680,
-            user=NS(id=int(self.uid), bot=False), response=NS(send_message=AsyncMock()))
+            user=NS(id=int(self.uid), bot=False), response=NS(defer=AsyncMock()), followup=NS(send=AsyncMock()))
         self.admit = AsyncMock(return_value={'state': 'proof-ready', 'proofRef': 'proof', 'context': 'fixture'})
         self.proposal = AsyncMock(return_value={'state': 'proposed', 'applyAllowed': False,
             'proofRef': 'proof', 'method': 'self', 'orderId': None, 'discordUserId': self.uid})
 
     async def invoke(self):
         await private_link_command(self.interaction, guild_id=self.guild, admit_self=self.admit, link_proposal=self.proposal)
-        self.interaction.response.send_message.assert_awaited_once()
-        call = self.interaction.response.send_message.call_args
+        self.interaction.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        self.interaction.followup.send.assert_awaited_once()
+        call = self.interaction.followup.send.call_args
         self.assertEqual(call.kwargs, {'ephemeral': True})
         self.assertNotIn(self.uid, call.args[0])
         self.assertNotIn('proof', call.args[0])
@@ -63,7 +64,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         for state, cid in [('linked', '0002'), ('review', None), ('unlinked', None), ('unavailable', None)]:
             lookup = AsyncMock(return_value={'state': state, 'customerId': cid, 'createAllowed': False, 'sendAllowed': False})
             result = await order_intake_preview(context='fixture', interaction_ref='interaction', order_ref='order', lookup=lookup)
-            self.assertEqual(result, {'state': state, 'customerId': cid, 'manualOrderAllowed': True})
+            self.assertEqual(result, {'state': state, 'customerId': cid, 'manualOrderPathAvailable': True})
             lookup.assert_awaited_once_with({'context': 'fixture', 'request': {'interactionRef': 'interaction', 'orderRef': 'order'}})
 
     async def test_unsafe_intake_response(self):
