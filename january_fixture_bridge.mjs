@@ -6,8 +6,9 @@ const [customerPath, settingsPath] = process.argv.slice(2);
 const sha = (alg, bytes) => createHash(alg).update(bytes).digest('hex');
 function blob(bytes) { return sha('sha1', Buffer.concat([Buffer.from(`blob ${bytes.length}\0`), bytes])); }
 const customerBytes = readFileSync(customerPath), settingsBytes = readFileSync(settingsPath);
-if (blob(customerBytes) !== 'b2bbb9fc1b7ae3c7f1de5acc4d8f00ccddb88a80' &&
-    sha('sha256', customerBytes) !== '74acba47f2ce9f2e94d56c2b2361a79cceb7f7c5fc368f8ed3e20bb741583c92') throw Error('Wrong customer fixture source');
+// Preserve the historical rehearsal pin and admit the reviewed uint64 successor only.
+if (!['b2bbb9fc1b7ae3c7f1de5acc4d8f00ccddb88a80','d175b58c7584c66c8b1629e2ba0da68b9d2b4902'].includes(blob(customerBytes)) &&
+    !['74acba47f2ce9f2e94d56c2b2361a79cceb7f7c5fc368f8ed3e20bb741583c92','f8e78935b69efbb468adc29e2e5808e0ce812ba3e53ffae2b4b1010945f4f31f'].includes(sha('sha256', customerBytes))) throw Error('Wrong customer fixture source');
 if (blob(settingsBytes) !== '0b5b80a1fe13ce0c66838d271bab61601cd946bc') throw Error('Wrong Admin resolver');
 const shared = await import(pathToFileURL(customerPath).href);
 const admin = await import(pathToFileURL(settingsPath).href);
