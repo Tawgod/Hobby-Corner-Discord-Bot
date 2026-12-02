@@ -24,6 +24,7 @@ async def private_link_command(interaction, *, guild_id, admit_self, link_propos
     It returns an admitted context and proofRef, or a safe pending state.
     No registration, verification challenge, account write or notification.
     """
+    await interaction.response.defer(ephemeral=True, thinking=True)
     message = 'Account verification is unavailable. Store staff can assist privately.'
     try:
         actual_guild = snowflake(interaction.guild_id)
@@ -46,12 +47,12 @@ async def private_link_command(interaction, *, guild_id, admit_self, link_propos
                 message = 'Account verification review completed. This request did not change any account links.'
     except Exception:
         pass
-    await interaction.response.send_message(message, ephemeral=True)
+    await interaction.followup.send(message, ephemeral=True)
 
 
 async def order_intake_preview(*, context, interaction_ref, order_ref, lookup):
     """Internal only; caller supplies trusted current shared order-intake context."""
-    fallback = {'state': 'unavailable', 'customerId': None, 'manualOrderAllowed': True}
+    fallback = {'state': 'unavailable', 'customerId': None, 'manualOrderPathAvailable': True}
     try:
         result = await lookup({'context': context, 'request': {
             'interactionRef': ref(interaction_ref), 'orderRef': ref(order_ref)}})
@@ -59,9 +60,9 @@ async def order_intake_preview(*, context, interaction_ref, order_ref, lookup):
             return fallback
         state = result.get('state')
         if state == 'linked':
-            return {'state': state, 'customerId': ref(result['customerId']), 'manualOrderAllowed': True}
+            return {'state': state, 'customerId': ref(result['customerId']), 'manualOrderPathAvailable': True}
         if state in ('review', 'unlinked') and result.get('customerId') is None:
-            return {'state': state, 'customerId': None, 'manualOrderAllowed': True}
+            return {'state': state, 'customerId': None, 'manualOrderPathAvailable': True}
     except Exception:
         pass
     return fallback
