@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 import pandas as pd
 
-from preflight import REQUIRED_COLUMNS, scan, render_report, fetch_brand_catalog, live_catalog, index_rows, normalize_api_domain
+from preflight import REQUIRED_COLUMNS, scan, render_report, fetch_brand_catalog, live_catalog, index_rows, normalize_api_domain, read_preflight_source, read_workbook, generate_report
 
 
 def fixtures():
@@ -51,6 +51,50 @@ class PreflightTests(unittest.TestCase):
             with self.subTest(domain=bad):
                 with self.assertRaises(RuntimeError):
                     normalize_api_domain(bad)
+
+    def test_historical_without_manifest_and_optional_fields(self):
+        tabs, cat, item = fixtures()
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/"old.csv"
+            pd.DataFrame([item(1,sku="00123")]).drop(columns=["RMS_UPC","RMS_Aliases"]).to_csv(path,index=False)
+            with self.assertRaises(RuntimeError):
+                read_preflight_source(path)
+            frame,meta=read_preflight_source(path,historical_test=True)
+            self.assertEqual(frame.at[0,"RMS_SKU"],"00123")
+            self.assertEqual(meta["source_mode"],"HISTORICAL_NO_MANIFEST")
+            self.assertIn("RMS_UPC", " ".join(meta["source_warnings"]))
+            pd.DataFrame([item(1)]).drop(columns=["RMS_Quantity"]).to_csv(path,index=False)
+            with self.assertRaisesRegex(RuntimeError,"RMS_Quantity"):
+                read_preflight_source(path,historical_test=True)
+
+    def test_old_manifest_allowed_but_bad_hash_rejected(self):
+        from test_v70 import export
+        _,_,item=fixtures()
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/"old.csv"
+            export(path,pd.DataFrame([item(1)]),age_hours=48)
+            with self.assertRaises(RuntimeError):read_preflight_source(path)
+            _,meta=read_preflight_source(path,historical_test=True)
+            self.assertEqual(meta["source_mode"],"HISTORICAL_MANIFEST_VERIFIED")
+            path.write_bytes(path.read_bytes()+b"\n")
+            with self.assertRaises(RuntimeError):read_preflight_source(path,historical_test=True)
+
+    def test_historical_full_report_from_workbook(self):
+        from openpyxl import Workbook
+        tabs,_,item=fixtures()
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            book=Workbook();book.remove(book.active)
+            for name,df in tabs.items():
+                sheet=book.create_sheet(name);sheet.append(df.columns.tolist())
+                for row in df.itertuples(index=False,name=None):sheet.append(list(row))
+            wb=root/"mapping.xlsx";book.save(wb)
+            src=root/"old.csv";pd.DataFrame([item(1),item(2,"Missing","9")]).to_csv(src,index=False)
+            report=generate_report(src,wb,root/"review.html",historical_test=True)
+            self.assertEqual(report["products"],2)
+            self.assertEqual(report["source_mode"],"HISTORICAL_NO_MANIFEST")
+            self.assertIn("HISTORICAL_NO_MANIFEST",(root/"review.html").read_text())
+            self.assertTrue(any(g["source"]=="Missing" and g["state"]=="NEEDS_REVIEW" for g in report["groups"]))
 
     def test_cached_mode_not_live_verified(self):
         tabs,cat,item=fixtures()

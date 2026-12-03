@@ -60,6 +60,15 @@ def main():
         assert decision["source_key"] == ["9", "missing"]
         page.get_by_role("button", name="Unstage", exact=True).click()
         expect(page.locator("#count")).to_have_text("0 staged decision(s)")
+        page.locator("#restore").set_input_files(str(file))
+        expect(page.locator("#count")).to_have_text("1 staged decision(s)")
+        expect(page.locator("#restore-status")).to_contain_text("Restored 1")
+        page.get_by_role("button", name="Unstage", exact=True).click()
+        payload["source_hash"]="wrong"
+        file.write_text(json.dumps(payload),encoding="utf-8")
+        page.locator("#restore").set_input_files(str(file))
+        expect(page.locator("#restore-status")).to_contain_text("Draft not loaded")
+        expect(page.locator("#count")).to_have_text("0 staged decision(s)")
         assert not errors, errors
         browser.close()
     print("PASS: real Chromium default review, hidden mapped/excluded groups, verified destination filtering, staging, proposal download, and unstage.")

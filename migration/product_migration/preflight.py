@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 from collections import defaultdict
 from datetime import datetime, timezone
 import getpass
@@ -51,10 +53,14 @@ def read_workbook(path):
                     and any(v in headers for v in ("LS Supplier", "Lightspeed Supplier", "Mapped Lightspeed Supplier Name", "Supplier Name", "Primary Supplier"))
                 )
                 if ws.title in REFERENCE_TABS or is_alias:
-                    frames[ws.title] = pd.DataFrame(
-                        ([txt(v) for v in r] for r in rows if any(txt(v) for v in r)),
-                        columns=headers,
-                    )
+                    values = []
+                    for r in rows:
+                        if not any(txt(v) for v in r):
+                            continue
+                        if len(r) > len(headers) and any(txt(v) for v in r[len(headers):]):
+                            raise RuntimeError(f"Nonempty data beyond reference headers in {ws.title}.")
+                        values.append([txt(v) for v in r[:len(headers)]] + [""] * max(0, len(headers)-len(r)))
+                    frames[ws.title] = pd.DataFrame(values, columns=headers)
         finally:
             book.close()
     missing = REFERENCE_TABS.difference(frames)
@@ -355,31 +361,122 @@ def render_report(report, output):
         handle.write(template.replace("__PREFLIGHT_DATA__", data))
 
 
+# Test compatibility only. Missing decision-critical columns are never fabricated.
+HISTORICAL_ALIASES = {
+    "RMS_ItemID": ("ItemID", "ID"),
+    "RMS_SKU": ("ItemLookupCode", "Item Lookup Code", "SKU"),
+    "RMS_Description": ("Description", "ItemDescription"),
+    "RMS_Department": ("Department", "DepartmentName", "Department Name", "RMS_DepartmentName"),
+    "RMS_Category": ("Category", "CategoryName", "Category Name", "RMS_CategoryName"),
+    "RMS_Supplier": ("Supplier", "SupplierName", "Supplier Name", "RMS_SupplierName"),
+    "RMS_Quantity": ("Quantity", "On Hand", "OnHand"),
+    "RMS_ReorderPoint": ("ReorderPoint", "reorder_point"),
+    "RMS_RestockLevel": ("RestockLevel", "restock_level"),
+    "RMS_WebDescription": ("WebDescription", "Web Description"),
+    "Brand": ("SubDescription3", "Manufacturer"),
+    "RetailPrice": ("Price", "Retail Price"),
+    "RMS_UPC": ("UPC",),
+    "RMS_Aliases": ("Aliases",),
+    "DoNotOrder": ("Do Not Order",),
+}
+HISTORICAL_REQUIRED = {"RMS_ItemID", "RMS_SKU", "RMS_Description", "RMS_Department",
+                       "RMS_Category", "RMS_Supplier", "RMS_Quantity", "RMS_ReorderPoint",
+                       "RMS_RestockLevel", "Brand", "Inactive", "DoNotOrder",
+                       "LastSold", "LastReceived", "RetailPrice", "Cost"}
+
+
+def read_preflight_source(path, *, historical_test=False, max_age_hours=6.0):
+    path = Path(path)
+    if not historical_test:
+        frame, manifest, payload = read_validated_export(path, max_age_hours=max_age_hours)
+        return frame, {"source_hash": manifest["csv_sha256"], "source_time": manifest["generated_at_utc"],
+                       "source_mode": "FRESH_MANIFEST_VERIFIED", "source_warnings": []}
+    sidecar = Path(str(path) + ".manifest.json")
+    if sidecar.exists():
+        # Historical age allowed; invalid manifest/hash/count is still a hard failure.
+        frame, manifest, payload = read_validated_export(path, max_age_hours=None)
+        mode = "HISTORICAL_MANIFEST_VERIFIED"
+        stamp = manifest["generated_at_utc"]
+        warnings = ["Historical test only: freshness is not required. Not approved for migration."]
+    else:
+        payload = path.read_bytes()
+        frame = pd.read_csv(io.BytesIO(payload), dtype=str, keep_default_na=False, encoding="utf-8-sig")
+        mode = "HISTORICAL_NO_MANIFEST"
+        stamp = "Unknown (no source manifest)"
+        warnings = ["Historical test only: no manifest; source age, hash provenance and RMS completeness are unverified."]
+    # CSV parsing must not silently accept duplicate headers, malformed or shifted rows.
+    reader = csv.reader(io.StringIO(payload.decode("utf-8-sig"), newline=""), strict=True)
+    header = next(reader, [])
+    if not header or len(set(header)) != len(header):
+        raise RuntimeError("Missing or duplicate source CSV headers.")
+    for line, row in enumerate(reader, start=2):
+        if row and len(row) != len(header):
+            raise RuntimeError(f"Malformed CSV record {line}: expected {len(header)} fields, got {len(row)}.")
+    if frame.empty:
+        raise RuntimeError("No product records in source CSV.")
+    rename = {}
+    for field, aliases in HISTORICAL_ALIASES.items():
+        if field in frame:
+            continue
+        matches = [a for a in aliases if a in frame]
+        if len(matches) > 1:
+            raise RuntimeError(f"Ambiguous historical column aliases for {field}: {matches}")
+        if matches:
+            rename[matches[0]] = field
+    # SubDescription3 is an original source field as well; copy instead of removing it.
+    for old, new in rename.items():
+        frame[new] = frame[old]
+    missing = HISTORICAL_REQUIRED.difference(frame.columns)
+    if missing:
+        raise RuntimeError("Historical source lacks required decision fields: " + ", ".join(sorted(missing)))
+    optional_missing = sorted(set(REQUIRED_COLUMNS).difference(frame.columns))
+    if optional_missing:
+        warnings.append("Unavailable fields (related checks incomplete): " + ", ".join(optional_missing))
+        for name in optional_missing:
+            frame[name] = ""
+    if rename:
+        warnings.append("Historical headers recognized: " + ", ".join(f"{a} -> {b}" for a,b in sorted(rename.items())))
+    return frame, {"source_hash": hashlib.sha256(payload).hexdigest(), "source_time": stamp,
+                   "source_mode": mode, "source_warnings": warnings}
+
+
+def generate_report(csv_path, workbook, output, *, historical_test=False, live=False,
+                    domain="", token="", max_age_hours=6.0, progress=lambda message: None):
+    progress("Validating product CSV...")
+    candidates, source = read_preflight_source(csv_path, historical_test=historical_test, max_age_hours=max_age_hours)
+    progress("Reading mapping workbook...")
+    workbook_before = hashlib.sha256(Path(workbook).read_bytes()).hexdigest()
+    tabs = read_workbook(workbook)
+    if hashlib.sha256(Path(workbook).read_bytes()).hexdigest() != workbook_before:
+        raise RuntimeError("Mapping workbook changed while being read.")
+    progress("Reading Lightspeed references (GET only)..." if live else "Using workbook reference cache...")
+    catalog = live_catalog(tabs, api_domain=domain, token=token) if live else cache_catalog(tabs)
+    progress(f"Analyzing {len(candidates):,} products and grouping discrepancies...")
+    report = scan(candidates, tabs, catalog, verified_live=live)
+    report.update(source, workbook_hash=workbook_before, report_time=datetime.now(timezone.utc).isoformat())
+    progress("Writing local browser report...")
+    render_report(report, output)
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description="Generate a private local RMS preflight browser report; never writes Lightspeed or Sheets.")
     parser.add_argument("--csv", required=True, help="Fresh authoritative bridge CSV; matched manifest required.")
     parser.add_argument("--workbook", required=True, help="Current downloaded LS: importer XLSX (values/formula caches).")
     parser.add_argument("--output", default="rms-preflight.html")
     parser.add_argument("--live", action="store_true", help="Read Lightspeed reference catalogs using authorized credentials; no mutations.")
+    parser.add_argument("--historical-test", action="store_true", help="Allow old or absent manifest for TEST ONLY; present invalid manifest still fails.")
     parser.add_argument("--max-age-hours", type=float, default=6.0)
     args = parser.parse_args()
     if not 0 < args.max_age_hours <= 24:
         parser.error("Max age must be positive and no more than 24 hours; final cutover policy is separate.")
-    candidates, manifest, _ = read_validated_export(args.csv, max_age_hours=args.max_age_hours)
-    workbook_before = hashlib.sha256(Path(args.workbook).read_bytes()).hexdigest()
-    tabs = read_workbook(args.workbook)
-    if hashlib.sha256(Path(args.workbook).read_bytes()).hexdigest() != workbook_before:
-        raise RuntimeError("Mapping workbook changed while being read.")
+    domain = token = ""
     if args.live:
         domain = os.environ.get("LIGHTSPEED_DOMAIN") or input("Lightspeed store domain: ").strip()
         token = os.environ.get("LIGHTSPEED_TOKEN") or getpass.getpass("Authorized Lightspeed API token: ")
-        catalog = live_catalog(tabs, api_domain=domain, token=token)
-    else:
-        catalog = cache_catalog(tabs)
-    report = scan(candidates, tabs, catalog, verified_live=args.live)
-    report.update({"source_hash": manifest["csv_sha256"], "source_time": manifest["generated_at_utc"],
-                   "workbook_hash": workbook_before, "report_time": datetime.now(timezone.utc).isoformat()})
-    render_report(report, args.output)
+    report = generate_report(args.csv, args.workbook, args.output, historical_test=args.historical_test,
+                             live=args.live, domain=domain, token=token,
+                             max_age_hours=args.max_age_hours, progress=print)
     print(f"Local report: {args.output} (open in browser; contains product data; do not publish)")
     print("Unique candidate discrepancies:", sum(g["state"] == "NEEDS_REVIEW" and g["candidate_count"] > 0 for g in report["groups"]))
 

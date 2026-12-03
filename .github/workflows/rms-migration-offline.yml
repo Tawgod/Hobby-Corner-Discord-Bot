@@ -39,3 +39,26 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Run local preflight browser acceptance (fictional data only)
         run: python migration/product_migration/test_preflight_browser.py
+  windows-test-package:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies and package launcher
+        shell: pwsh
+        run: |
+          python -m pip install -r migration/product_migration/preflight-requirements.txt pyinstaller==6.16.0
+          python -m unittest discover -s migration/product_migration -p 'test_v*.py' -v
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name RMS-Preflight-Test --add-data "migration/product_migration/preflight_report.html;." migration/product_migration/preflight_launcher.py
+          Copy-Item migration/product_migration/PREFLIGHT-QUICKSTART.txt dist/RMS-Preflight-Test/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RMS-Preflight-Windows-Test
+          path: dist/RMS-Preflight-Test/
+          retention-days: 30
+          if-no-files-found: error

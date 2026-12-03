@@ -10,7 +10,7 @@
 <div class="controls"><label>Show <select id="view"><option value="review">Needs review</option><option value="cached">Cached / unverified mappings</option><option value="resolved">Resolved</option><option value="all">All</option><option value="staged">Staged decisions</option></select></label>
 <label>Area <select id="kind"><option>All</option><option>Supplier</option><option>Manufacturer</option><option>Category</option><option>Product Issues</option></select></label>
 <input id="search" placeholder="Search source, target or issue" aria-label="Search discrepancies"><label><input id="excluded" type="checkbox"> Include excluded-only groups</label></div>
-<p id="showing" aria-live="polite"></p><section id="items"></section><div class="foot"><button id="more">Show more groups</button><span id="count" aria-live="polite"></span><button class="primary" id="export" disabled>Download staged decisions (JSON)</button><button id="clear" disabled>Clear staged decisions</button></div><p>Decisions stay in this browser page until exported. No Lightspeed or mapping workbook writes. The JSON is a proposal, not an executable import.</p>
+<p id="showing" aria-live="polite"></p><section id="items"></section><div class="foot"><button id="more">Show more groups</button><span id="count" aria-live="polite"></span><button class="primary" id="export" disabled>Download staged decisions (JSON)</button><button id="clear" disabled>Clear staged decisions</button><label for="restore">Resume saved decisions <input type="file" id="restore" accept=".json,application/json"></label><span id="restore-status" role="status"></span></div><p>Save decisions as JSON before closing; resume them on a report with the same source/workbook and matching destinations. No Lightspeed or mapping workbook writes. JSON is a proposal, not an executable import.</p>
 </main>
 <script type="application/json" id="data">__PREFLIGHT_DATA__</script>
 <script>
@@ -22,7 +22,7 @@ const add=(parent,...children)=>{for(const c of children)parent.append(c);return
 let limit=40;
 const review=data.groups.filter(g=>g.state==="NEEDS_REVIEW"&&g.candidate_count>0);
 const affected=new Set(review.flatMap(g=>g.items.filter(i=>i.status!=="EXCLUDE").map(i=>i.id)));
-$("notice").textContent=(data.verified_live?"Live Lightspeed reference read completed at scan time.":"Workbook cache only: mappings are NOT live verified. Use live mode before approval.")+" Source export: "+data.source_time+". Report: "+data.report_time+". No commits enabled. Product status is preliminary; existing-Lightspeed code collisions, image files, customer data and unused RMS master records are not checked by this milestone.";
+$("notice").textContent=((data.source_mode||"").startsWith("HISTORICAL")?"HISTORICAL TEST ONLY — not eligible for migration. ":"")+(data.verified_live?"Live Lightspeed reference read completed at scan time.":"Workbook cache only: mappings are NOT live verified. Use live mode before approval.")+" Source export: "+data.source_time+". Report: "+data.report_time+". No commits enabled. Product status is preliminary; existing-Lightspeed code collisions, image files, customer data and unused RMS master records are not checked by this milestone. "+(data.source_warnings||[]).join(" ");
 for(const [label,value] of [["Products scanned",data.products],["Unique candidate issues",review.length],["Affected candidate products",affected.size],["Resolved groups",data.groups.filter(g=>g.state==="RESOLVED").length]]){add($("stats"),add(node("div",undefined,"stat"),node("small",label),node("strong",String(value))))}
 function updateCount(){ $("count").textContent=staged.size+" staged decision(s)"; $("export").disabled=staged.size===0;$("clear").disabled=staged.size===0}
 function option(select,label,value){const o=node("option",label);o.value=value;select.append(o)}
@@ -35,7 +35,8 @@ function render(){
   add(head,name,node("span",g.candidate_count+" candidate / "+g.count+" total"));add(card,head,node("p",g.reason,g.state==="NEEDS_REVIEW"?"reason":"resolved"));
   if(g.target)add(card,node("p","Current destination: "+g.target+(g.target_uuid?" • "+g.target_uuid:"")));
   const detail=node("details");detail.append(node("summary","Affected products ("+g.count+")"));detail.addEventListener("toggle",()=>{if(detail.open&&detail.childElementCount===1){const list=node("ul");for(const i of g.items)list.append(node("li",i.sku+" — "+i.description+" ["+i.status+"]"));detail.append(list)}});card.append(detail);
-  if(g.state==="NEEDS_REVIEW"){
+  if(g.state==="NEEDS_REVIEW"||data.options[g.kind]){
+   if(g.state!=="NEEDS_REVIEW")card.append(node("p","Optional override proposal; existing mappings are unchanged. Horizon Rockets conditional routing requires separate explicit policy review."));
    const form=node("div",undefined,"row"), action=node("select");action.setAttribute("aria-label","Action for "+g.source);option(action,"Select decision","");option(action,"Hold for investigation","hold");option(action,"Propose exclusion (approval required)","exclude");
    if(data.options[g.kind]){option(action,"Map to existing destination","map");option(action,"Propose create missing destination","create")}
    const search=node("input");search.placeholder="Filter destinations";search.setAttribute("aria-label","Filter destinations");const dest=node("select");dest.setAttribute("aria-label","Destination");const created=node("input");created.placeholder="Proposed new name / full path";created.setAttribute("aria-label","Proposed name");created.value=g.source;
@@ -45,7 +46,7 @@ function render(){
    const button=node("button",previous?"Update staged":"Stage decision"), label=node("span",previous?"Staged • not committed":"","staged");
    function sync(){search.hidden=dest.hidden=action.value!=="map";created.hidden=action.value!=="create";button.disabled=!action.value;if(action.value==="map"&&!dest.options.length)fill()}
    action.onchange=sync;sync();
-   button.onclick=()=>{const a=action.value, target=(data.options[g.kind]||[]).find(o=>o.uuid===dest.value);if(a==="map"&&!target){label.textContent="Choose a destination.";return}if(a==="create"&&!created.value.trim()){label.textContent="Enter a proposed name.";return}staged.set(g.id,{issue_id:g.id,kind:g.kind,source_key:g.source_key,source:g.source,reason:g.reason,previous_destination:g.target,previous_uuid:g.target_uuid,action:a,destination_name:a==="map"?target.name:"",destination_uuid:a==="map"?target.uuid:"",proposed_name:a==="create"?created.value.trim():"",affected_item_ids:g.items.map(i=>i.id)});label.textContent="Staged • not committed";button.textContent="Update staged";updateCount()};
+   button.onclick=()=>{const a=action.value, target=(data.options[g.kind]||[]).find(o=>o.uuid===dest.value);if(a==="map"&&!target){label.textContent="Choose a destination.";return}if(a==="create"&&!created.value.trim()){label.textContent="Enter a proposed name.";return}staged.set(g.id,{issue_id:g.id,kind:g.kind,source_key:g.source_key,source:g.source,reason:g.reason,previous_destination:g.target,previous_uuid:g.target_uuid,override_existing:g.state!=="NEEDS_REVIEW",action:a,destination_name:a==="map"?target.name:"",destination_uuid:a==="map"?target.uuid:"",proposed_name:a==="create"?created.value.trim():"",affected_item_ids:g.items.map(i=>i.id)});label.textContent="Staged • not committed";button.textContent="Update staged";updateCount()};
    const remove=node("button","Unstage");remove.onclick=()=>{staged.delete(g.id);render()};add(form,action,search,dest,created,button,remove,label);card.append(form);
   } $("items").append(card);
  }
@@ -55,6 +56,30 @@ function render(){
 for(const id of ["view","kind","search","excluded"])$(id).addEventListener(id==="search"?"input":"change",()=>{limit=40;render()});
 $("more").onclick=()=>{limit+=40;render()};
 $("clear").onclick=()=>{staged.clear();render()};
-$("export").onclick=()=>{const payload={schema_version:1,proposal_only:true,source_hash:data.source_hash,workbook_hash:data.workbook_hash,report_time:data.report_time,verified_live:data.verified_live,decisions:[...staged.values()]};const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:"application/json"}));const a=node("a");a.href=url;a.download="rms-preflight-decisions.json";a.click();URL.revokeObjectURL(url)};
+$("export").onclick=()=>{const payload={schema_version:1,proposal_only:true,source_hash:data.source_hash,workbook_hash:data.workbook_hash,report_time:data.report_time,verified_live:data.verified_live,source_mode:data.source_mode||"UNSPECIFIED",decisions:[...staged.values()]};const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:"application/json"}));const a=node("a");a.href=url;a.download="rms-preflight-decisions.json";a.click();URL.revokeObjectURL(url)};
+$("restore").onchange=async()=>{
+ const file=$("restore").files[0];if(!file)return;
+ try{
+  const p=JSON.parse(await file.text());
+  if(p.schema_version!==1||p.proposal_only!==true||p.source_hash!==data.source_hash||p.workbook_hash!==data.workbook_hash||p.verified_live!==data.verified_live||p.source_mode!==(data.source_mode||"UNSPECIFIED")||!Array.isArray(p.decisions))throw Error("This draft belongs to a different source, reference workbook or verification mode. Review on the original report.");
+  const next=new Map();
+  for(const d of p.decisions){
+   const g=data.groups.find(x=>x.id===d.issue_id);
+   if(!g||next.has(g.id)||d.kind!==g.kind||JSON.stringify(d.source_key)!==JSON.stringify(g.source_key)||d.previous_destination!==g.target||d.previous_uuid!==g.target_uuid)throw Error("A saved issue no longer matches this report.");
+   const ids=g.items.map(i=>i.id).sort(), prior=Array.isArray(d.affected_item_ids)?[...d.affected_item_ids].sort():[];
+   if(JSON.stringify(ids)!==JSON.stringify(prior))throw Error("Affected product scope changed; re-review the decision.");
+   if(!["hold","exclude","map","create"].includes(d.action))throw Error("Unknown decision action.");
+   if(g.state!=="NEEDS_REVIEW"&&!data.options[g.kind])throw Error("Issue is no longer reviewable.");
+   const target=(data.options[g.kind]||[]).find(x=>x.uuid===d.destination_uuid&&x.name===d.destination_name);
+   if(d.action==="map"&&!target)throw Error("Saved destination is no longer available.");
+   if(d.action==="create"&&(!data.options[g.kind]||typeof d.proposed_name!=="string"||!d.proposed_name.trim()))throw Error("Invalid proposed creation.");
+   next.set(g.id,{issue_id:g.id,kind:g.kind,source_key:g.source_key,source:g.source,reason:g.reason,previous_destination:g.target,previous_uuid:g.target_uuid,override_existing:g.state!=="NEEDS_REVIEW",action:d.action,destination_name:d.action==="map"?target.name:"",destination_uuid:d.action==="map"?target.uuid:"",proposed_name:d.action==="create"?d.proposed_name.trim():"",affected_item_ids:ids});
+  }
+  if(staged.size&&!confirm("Replace current staged proposals with the validated saved draft?"))return;
+  staged.clear();for(const [id,d] of next)staged.set(id,d);
+  $("restore-status").textContent="Restored "+staged.size+" staged proposals; not committed."; $("view").value="staged";render();
+ }catch(e){$("restore-status").textContent="Draft not loaded: "+e.message}
+ finally{$("restore").value=""}
+};
 render();
 </script></body></html>

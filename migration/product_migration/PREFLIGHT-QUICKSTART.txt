@@ -1,0 +1,22 @@
+HOBBY CORNER - RMS MIGRATION PREFLIGHT TEST
+==========================================
+1. Extract the entire ZIP to a local folder (do not run inside ZIP).
+2. Open RMS-Preflight-Test.exe. The source alternative is Run-Preflight.bat
+   from migration/product_migration (requires Windows Python 3.11+).
+3. Choose the last Colab product CSV, and a current downloaded LS: importer
+   Excel workbook (.xlsx). Keep its manifest next to CSV if you have one.
+4. Leave Historical test checked for the old export. A present but invalid
+   manifest will stop the scan; an absent manifest is labeled unverified.
+5. Leave Lightspeed verification unchecked for the first test. Cached
+   mappings are hidden from Needs review but not marked live-verified.
+   Optional GET-only live verification requires authorized credentials;
+   token is not stored in reports.
+6. Click Scan and open review. Your browser opens a local HTML report.
+7. Review grouped issues. Stage map/create/hold/exclude proposals, then
+   Download staged decisions (JSON). Resume on the same report with
+   the saved JSON file. To propose changing an existing mapping, select
+   Resolved or Cached / unverified mappings; conditional rules need review.
+8. Do not publish the HTML or JSON: they contain product data.
+   No mapping, supplier, brand, category, product, credit or inventory
+   changes are made. This is not authorization for cutover.
+   Report output is saved locally under your chosen folder.
