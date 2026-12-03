@@ -10,7 +10,7 @@ permissions:
 jobs:
   regression:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,9 +33,9 @@ jobs:
                   compile(transformer.transform_cell(''.join(cell['source'])), f'cell-{i}', 'exec')
           PY
       - run: python -m unittest discover -s migration/product_migration -p 'test_v*.py' -v
-    - name: Install synthetic browser test dependencies
-      run: |
-        python -m pip install playwright==1.51.0
-        python -m playwright install --with-deps chromium
-    - name: Run local preflight browser acceptance (fictional data only)
-      run: python migration/product_migration/test_preflight_browser.py
+      - name: Install synthetic browser test dependencies
+        run: |
+          python -m pip install playwright==1.51.0
+          python -m playwright install --with-deps chromium
+      - name: Run local preflight browser acceptance (fictional data only)
+        run: python migration/product_migration/test_preflight_browser.py
