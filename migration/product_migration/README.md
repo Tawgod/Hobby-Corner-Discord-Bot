@@ -330,3 +330,13 @@ Supplier-cost precedence for the controlled payload is the primary-supplier `RMS
 - This audit intentionally reports new named suppliers even though v67 may otherwise fall them back to Lightspeed `Other`; newly-added real suppliers therefore cannot pass unnoticed.
 - New SKUs/items and aliases are included by the fresh full-table RMS export and continue through existing identity/collision validation.
 - Status: implemented in source; requires the next RMS export to copy the CSV and its manifest sidecar together. No production Lightspeed writes are performed by these checks.
+
+
+### v69 — pre-analysis live supplier discovery and export-count gate (2026-12-03)
+
+- Fetch the full paginated live supplier catalog once before candidate analysis, then reuse that exact catalog for destination UUID verification. Explicit aliases (including Other), canonical sheet names and the Horizon Hobby Rockets/ESTES rule retain precedence. A primary supplier absent from both reference tabs is routed by a unique exact normalized live name; no manual UUID entry or supplier creation is necessary. Only verified destination UUID corrections are cached.
+- Multiple live UUIDs under an otherwise unmapped exact name hold affected non-EXCLUDE products in REVIEW; near names are diagnostic only. Truly unmatched named suppliers retain the v67 Other fallback (owner policy decision pending) and receive a visible discovery status, source freshness audit row and migration review flag. Blank primary suppliers retain existing fallback behavior. Explicit do-not-migrate source dispositions are not auto-discovered; secondary supplier relationships are not used.
+- Source Freshness Audit now distinguishes newly discovered, ambiguous and unmatched suppliers; known canonical supplier references no longer generate false new-supplier alerts. An explicitly empty brand reference now reports every named source brand. Setup rejects a mismatch between direct RMS Item count, manifest export count and loaded rows, or an empty authoritative export.
+- Category creation is OFF by default. Lightspeed setup is read-only with all write flags off, but existing Google Sheets cache/audit writes still occur. Existing authorized category reconciliation can be enabled explicitly.
+- Offline regression tests: `python -m unittest discover -s migration/product_migration -p 'test_v69.py' -v` (pandas and requests required). No live calls are used by these tests.
+- Limitations: the v68 bridge still exports and counts in separate SQL reads; this is a count gate, not a consistent snapshot or full prior-run delta, and unused master records still need a later dedicated export. Final cutover remains blocked pending source reconciliation and explicitly authorized controlled testing.

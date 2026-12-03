@@ -242,11 +242,96 @@ def validate_rms_export_manifest(
     return result
 
 
+def validate_rms_catalog_row_count(manifest: dict, loaded_rows: int) -> None:
+    """Reject partial/join-expanded exports even when CSV and hash agree."""
+    if not manifest:
+        return
+    snapshot = manifest.get("rms_snapshot")
+    if not isinstance(snapshot, dict) or "item_count" not in snapshot:
+        raise RuntimeError("RMS export manifest is missing the direct RMS Item count.")
+    try:
+        expected_export = int(manifest["export_row_count"])
+        item_count = int(snapshot["item_count"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError("Invalid RMS manifest catalog counts.") from exc
+    if loaded_rows <= 0 or expected_export != loaded_rows or item_count != loaded_rows:
+        raise RuntimeError(
+            f"RMS catalog count mismatch: loaded={loaded_rows}, "
+            f"exported={expected_export}, RMS Item={item_count}. Regenerate the full export."
+        )
+
+
+def discover_primary_supplier_mappings(
+    candidates: pd.DataFrame,
+    supplier_map: dict,
+    live_catalog: dict,
+    *,
+    excluded_source_names: Iterable[str] = (),
+) -> tuple[dict, pd.DataFrame]:
+    """Add only unique exact live matches for previously unmapped primary suppliers.
+
+    Explicit mappings (including Other), intentional dispositions and the
+    Horizon Rockets policy take precedence. Secondary SupplierList names
+    are never used. Ambiguous names are returned for a REVIEW gate.
+    """
+    import difflib
+
+    resolved = dict(supplier_map)
+    excluded = {norm(x) for x in excluded_source_names}
+    names = {}
+    counts = Counter()
+    for value in candidates["RMS_Supplier"].fillna("").astype(str):
+        key = norm(value)
+        if key:
+            names.setdefault(key, value.strip())
+            counts[key] += 1
+    audit = []
+    for key, display_name in sorted(names.items()):
+        if key in resolved or key == norm("Horizon Hobby Rockets"):
+            continue
+        entries = live_catalog.get(key, [])
+        ids = {uid for uid, _ in entries if uid}
+        related = ""
+        if key in excluded:
+            status = "DISPOSITION_SKIPPED"
+            action = "Retain the existing explicit disposition and fallback policy."
+        elif len(ids) == 1:
+            canonical_name = next(name for uid, name in entries if uid in ids)
+            resolved[key] = canonical_name
+            related = canonical_name
+            status = "LIVE_EXACT_DISCOVERED"
+            action = "Use the unique live supplier; reconcile and cache its verified UUID."
+        elif len(ids) > 1:
+            status = "DUPLICATE_LIVE_NAME"
+            related = " | ".join(sorted(ids))
+            action = "Hold affected migration candidates in REVIEW; select the intended supplier explicitly."
+        else:
+            status = "UNMAPPED_FALLBACK"
+            related = " | ".join(
+                live_catalog[k][0][1]
+                for k in difflib.get_close_matches(key, sorted(live_catalog), n=5, cutoff=0.72)
+                if live_catalog[k]
+            )
+            action = "Retain v67 Other fallback; review this supplier before cutover. Near names are suggestions only."
+        audit.append({
+            "Dimension": "Supplier",
+            "Source Value": display_name,
+            "Related Value": related,
+            "Product Rows": counts[key],
+            "Status": status,
+            "Action": action,
+        })
+    return resolved, pd.DataFrame(audit, columns=[
+        "Dimension", "Source Value", "Related Value", "Product Rows", "Status", "Action",
+    ])
+
+
 def build_source_freshness_audit(
     candidates: pd.DataFrame,
     category_map: dict,
     supplier_map: dict,
     known_brand_values: Optional[Iterable[str]] = None,
+    supplier_discovery_audit: Optional[pd.DataFrame] = None,
 ) -> pd.DataFrame:
     """
     Surface source dimensions that appeared in the fresh RMS export but are not
@@ -304,19 +389,22 @@ def build_source_freshness_audit(
                 "Action": "Map this RMS classification explicitly or leave its products in REVIEW.",
             })
 
-    for supplier, count in values_with_counts("RMS_Supplier"):
-        key = norm(supplier)
-        if key not in mapped_suppliers and key != norm("Horizon Hobby Rockets"):
-            rows.append({
-                "Dimension": "Supplier",
-                "Source Value": supplier,
-                "Related Value": "",
-                "Product Rows": count,
-                "Status": "NEW_OR_UNMAPPED",
-                "Action": "Review this supplier even if current fallback would route it to Lightspeed Other.",
-            })
+    if supplier_discovery_audit is not None:
+        rows.extend(supplier_discovery_audit.to_dict("records"))
+    else:
+        for supplier, count in values_with_counts("RMS_Supplier"):
+            key = norm(supplier)
+            if key not in mapped_suppliers and key != norm("Horizon Hobby Rockets"):
+                rows.append({
+                    "Dimension": "Supplier",
+                    "Source Value": supplier,
+                    "Related Value": "",
+                    "Product Rows": count,
+                    "Status": "NEW_OR_UNMAPPED",
+                    "Action": "Review this supplier even if current fallback would route it to Lightspeed Other.",
+                })
 
-    if known_brands:
+    if known_brand_values is not None:
         for brand, count in values_with_counts("Brand"):
             if norm(brand) not in known_brands:
                 rows.append({
@@ -570,6 +658,7 @@ def analyze_candidates(
     category_map: dict,
     supplier_map: dict,
     category_catalog_paths: Optional[Iterable[str]] = None,
+    supplier_discovery_status: Optional[dict] = None,
 ) -> pd.DataFrame:
     rows = []
 
@@ -643,6 +732,7 @@ def analyze_candidates(
         brand_key = norm(row.get("Brand"))
         on_hand_qty = numeric(row.get("RMS_Quantity"))
         supplier_special_route = ""
+        discovery_status = (supplier_discovery_status or {}).get(primary_supplier_key, "")
 
         # Horizon Hobby Rockets is a retired/legacy supplier bucket. In-stock
         # Estes-branded rocket items should use the live ESTES supplier; all
@@ -658,6 +748,9 @@ def analyze_candidates(
                 supplier = "Other"
                 supplier_special_route = "horizon_rockets_other"
             supplier_fallback = True
+        elif discovery_status == "DUPLICATE_LIVE_NAME" and primary_supplier_key not in supplier_map:
+            supplier = str(row.get("RMS_Supplier")).strip()
+            supplier_fallback = False
         else:
             supplier = supplier_map.get(primary_supplier_key, "")
             supplier_fallback = not bool(supplier)
@@ -667,9 +760,26 @@ def analyze_candidates(
         result["Supplier_Fallback_Applied"] = supplier_fallback
         result["Supplier_Special_Route"] = supplier_special_route
         result["LS_Supplier"] = supplier
-        result["Supplier_Mapped"] = bool(supplier)
+        ambiguous_supplier = discovery_status == "DUPLICATE_LIVE_NAME" and not supplier_special_route
+        result["Supplier_Mapped"] = bool(supplier) and not ambiguous_supplier
+        result["Supplier_Discovery_Status"] = discovery_status or (
+            "SPECIAL_ROUTE" if supplier_special_route else
+            "REFERENCE_MAPPING" if not supplier_fallback else
+            "BLANK_FALLBACK" if not primary_supplier_key else "UNMAPPED_FALLBACK"
+        )
 
         mapping_reasons = []
+        if ambiguous_supplier:
+            mapping_reasons.append("Multiple live Lightspeed suppliers share this normalized name")
+        if discovery_status in ("DUPLICATE_LIVE_NAME", "UNMAPPED_FALLBACK", "DISPOSITION_SKIPPED"):
+            flag = {
+                "DUPLICATE_LIVE_NAME": "supplier_live_name_ambiguous",
+                "UNMAPPED_FALLBACK": "unmapped_supplier_fallback",
+                "DISPOSITION_SKIPPED": "supplier_disposition_fallback",
+            }[discovery_status]
+            result["Migration_Review_Flags"] = ",".join(
+                p for p in [result["Migration_Review_Flags"], flag] if p
+            )
         if fallback_applied and not intentional_category_exclusion:
             mapping_reasons.append(
                 "Unmapped category - proposed fallback is General > No Category"
@@ -718,7 +828,7 @@ def analyze_candidates(
                 for flag in identity_flags
             )
 
-        if mapping_reasons and decision.migration_status != "EXCLUDE":
+        if mapping_reasons and result["migration_status"] != "EXCLUDE":
             result["migration_status"] = "REVIEW"
             existing = result.get("review_reason", "")
             result["review_reason"] = "; ".join(

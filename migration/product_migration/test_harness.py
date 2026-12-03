@@ -1141,24 +1141,10 @@ def resolve_brand_uuids_from_api(
 
 
 
-def resolve_supplier_uuids_from_api(
-    supplier_uuid_map: Dict[str, str],
-    supplier_names: Iterable[str],
-    *,
-    api_domain: str,
-    token: str,
-    timeout: int = 45,
-) -> Tuple[Dict[str, str], Dict[str, str], List[str], pd.DataFrame]:
-    """
-    Reconcile supplier UUIDs against the full live Lightspeed supplier catalog.
-
-    Exact normalized name is authoritative. Cached UUIDs are never trusted
-    without live confirmation. If an exact live name has a different UUID,
-    the live UUID replaces the stale cached UUID. Missing names remain
-    unresolved and receive near-name suggestions for review; suggestions are
-    diagnostic only and are never auto-applied.
-    """
-    import difflib
+def fetch_live_supplier_catalog(
+    *, api_domain: str, token: str, timeout: int = 45,
+) -> Dict[str, List[Tuple[str, str]]]:
+    """Read all live suppliers once; keep every exact-name UUID for ambiguity checks."""
     import requests
 
     domain = _text(api_domain)
@@ -1177,36 +1163,22 @@ def resolve_supplier_uuids_from_api(
         "User-Agent": "HobbyCorner-ProductMigration/1.0",
     }
 
-    wanted = {
-        _norm(name): _text(name)
-        for name in supplier_names
-        if _text(name)
-    }
-    if not wanted:
-        return dict(supplier_uuid_map), {}, [], pd.DataFrame(
-            columns=["Supplier Name", "Status", "Cached UUID", "Live UUID", "Near Live Matches"]
-        )
-
     def extract_rows(body: Any) -> List[Dict[str, Any]]:
         def walk(value: Any) -> List[Dict[str, Any]]:
             if isinstance(value, list):
-                return [x for x in value if isinstance(x, dict)]
+                if any(not isinstance(x, dict) for x in value):
+                    raise RuntimeError('Malformed supplier catalog row.')
+                return value
             if not isinstance(value, dict):
-                return []
-            if "data" in value:
-                rows = walk(value.get("data"))
-                if rows:
-                    return rows
-            for key in ("suppliers", "items"):
-                rows = walk(value.get(key))
-                if rows:
-                    return rows
-            vals = [x for x in value.values() if isinstance(x, dict)]
-            return [
-                x for x in vals
-                if _text(x.get("id") or x.get("supplier_id"))
-                and _text(x.get("name") or x.get("supplier_name"))
-            ]
+                raise RuntimeError('Unexpected supplier catalog response.')
+            for key in ("data", "suppliers", "items"):
+                if key in value:
+                    return walk(value[key])
+            vals = list(value.values())
+            if vals and all(isinstance(x, dict) and _text(x.get("id") or x.get("supplier_id"))
+                            for x in vals):
+                return vals
+            raise RuntimeError('Unrecognized supplier catalog response envelope.')
         return walk(body)
 
     rows: List[Dict[str, Any]] = []
@@ -1244,20 +1216,57 @@ def resolve_supplier_uuids_from_api(
                     "Lightspeed supplier list returned a full page without a pagination cursor."
                 )
             break
-        if next_after == after or next_after in seen_after:
+        if next_after <= after or next_after in seen_after:
             raise RuntimeError("Lightspeed supplier pagination cursor did not advance.")
         seen_after.add(after)
         after = next_after
 
     by_name: Dict[str, List[Tuple[str, str]]] = {}
-    live_display: Dict[str, str] = {}
     for item in rows:
         name = _text(item.get("name") or item.get("supplier_name"))
         uid = _text(item.get("id") or item.get("supplier_id"))
-        if name and uid:
-            key = _norm(name)
-            by_name.setdefault(key, []).append((uid, name))
-            live_display.setdefault(key, name)
+        if not name or not uid:
+            raise RuntimeError("Supplier catalog contains a row without a name or ID.")
+        by_name.setdefault(_norm(name), []).append((uid, name))
+    if not by_name:
+        raise RuntimeError("Live Lightspeed supplier catalog is empty.")
+    return by_name
+
+
+def resolve_supplier_uuids_from_api(
+    supplier_uuid_map: Dict[str, str],
+    supplier_names: Iterable[str],
+    *,
+    api_domain: str,
+    token: str,
+    timeout: int = 45,
+    live_catalog: Optional[Dict[str, List[Tuple[str, str]]]] = None,
+) -> Tuple[Dict[str, str], Dict[str, str], List[str], pd.DataFrame]:
+    """
+    Reconcile supplier UUIDs against the full live Lightspeed supplier catalog.
+
+    Exact normalized name is authoritative. Cached UUIDs are never trusted
+    without live confirmation. If an exact live name has a different UUID,
+    the live UUID replaces the stale cached UUID. Missing names remain
+    unresolved and receive near-name suggestions for review; suggestions are
+    diagnostic only and are never auto-applied.
+    """
+    import difflib
+
+    wanted = {
+        _norm(name): _text(name)
+        for name in supplier_names
+        if _text(name)
+    }
+    if not wanted:
+        return dict(supplier_uuid_map), {}, [], pd.DataFrame(
+            columns=["Supplier Name", "Status", "Cached UUID", "Live UUID", "Near Live Matches"]
+        )
+
+    by_name = live_catalog if live_catalog is not None else fetch_live_supplier_catalog(
+        api_domain=api_domain, token=token, timeout=timeout,
+    )
+    live_display = {key: entries[0][1] for key, entries in by_name.items() if entries}
 
     out = dict(supplier_uuid_map)
     corrected: Dict[str, str] = {}
@@ -1285,6 +1294,7 @@ def resolve_supplier_uuids_from_api(
             })
             continue
 
+        out.pop(key, None)  # Never expose a stale UUID for an unresolved destination.
         unresolved.append(display_name)
         close_keys = difflib.get_close_matches(key, live_keys, n=5, cutoff=0.72)
         suggestions = " | ".join(
