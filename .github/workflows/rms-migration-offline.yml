@@ -32,4 +32,4 @@ jobs:
               if cell['cell_type'] == 'code':
                   compile(transformer.transform_cell(''.join(cell['source'])), f'cell-{i}', 'exec')
           PY
-      - run: python -m unittest discover -s migration/product_migration -p 'test_v69.py' -v
+      - run: python -m unittest discover -s migration/product_migration -p 'test_v*.py' -v
