@@ -20,7 +20,16 @@ def _approved_link(url, endpoint, identity):
         return False
     # The port must issue an opaque, server-bound continuation, not prefill a
     # customer's raw Discord identity or rely on editable form fields as proof.
-    decoded = unquote(url)
+    # Deny malformed or nested escapes rather than guessing how many times
+    # the approved respondent handler may decode a continuation.
+    if re.search(r'%(?![0-9A-Fa-f]{2})', url):
+        return False
+    try:
+        decoded = unquote(url, errors='strict')
+    except UnicodeError:
+        return False
+    if '%' in decoded or any(ord(c) < 32 or ord(c) == 127 for c in decoded):
+        return False
     return all(value not in decoded for value in identity.values())
 
 
