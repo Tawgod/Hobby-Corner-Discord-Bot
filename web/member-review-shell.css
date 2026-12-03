@@ -1,0 +1,12 @@
+.hc-discord-review{color:var(--hc-text,#182230);min-width:0;font:inherit;display:grid;gap:12px}
+.hc-discord-review h2,.hc-discord-review h3,.hc-discord-review p{margin:0}
+.hc-discord-review .hc-discord-status,.hc-discord-review .hc-discord-detail{padding:12px;background:var(--hc-bg,#f3f5f8);border:1px solid var(--hc-border,#c7d0d8);border-radius:8px}
+.hc-discord-review .hc-discord-controls{display:flex;flex-wrap:wrap;align-items:end;gap:8px}
+.hc-discord-review label{display:grid;gap:4px;flex:1 1 160px;min-width:0;font-size:.9em}
+.hc-discord-review input,.hc-discord-review select,.hc-discord-review button{box-sizing:border-box;min-height:40px;max-width:100%;font:inherit;padding:8px;border:1px solid var(--hc-border,#c7d0d8);border-radius:6px;color:inherit;background:var(--hc-surface,#fff)}
+.hc-discord-review button:disabled{opacity:.65;cursor:not-allowed}
+.hc-discord-review .hc-discord-table{overflow-x:auto;max-width:100%}
+.hc-discord-review table{width:100%;border-collapse:collapse;min-width:480px}
+.hc-discord-review caption{text-align:left;font-weight:600;padding:8px 0}
+.hc-discord-review th,.hc-discord-review td{text-align:left;padding:8px;border-bottom:1px solid var(--hc-border,#c7d0d8)}
+.hc-discord-review :focus-visible{outline:2px solid var(--hc-focus,#116b69);outline-offset:2px}
