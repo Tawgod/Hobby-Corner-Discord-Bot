@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>RMS Migration Preflight | Hobby Corner</title>
+<style>
+:root{color-scheme:dark;--bg:#111820;--panel:#1b2733;--line:#354653;--muted:#aec0cf;--accent:#83d6c5;--warn:#f2c77a}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#eff6fa;font:15px/1.5 system-ui,sans-serif}main{max-width:1200px;margin:auto;padding:24px}h1,h2{margin:0 0 8px}p{margin:6px 0;color:var(--muted)}.notice{border:1px solid var(--line);border-left:4px solid var(--warn);background:var(--panel);padding:14px;border-radius:8px;margin:18px 0}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:18px 0}.stat,article{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px}.stat strong{display:block;font-size:26px}.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:16px 0}input,select,button{font:inherit;color:inherit;background:#243645;border:1px solid #526779;border-radius:6px;padding:8px;max-width:100%}button{cursor:pointer}button:disabled{opacity:.5;cursor:not-allowed}button.primary{background:#316c64;border-color:#83d6c5}label{color:var(--muted)}article{margin:10px 0}article header{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}article h2{font-size:18px}small{color:var(--muted)}.reason{color:var(--warn);font-weight:600}.resolved{color:var(--accent)}details{margin:10px 0}summary{cursor:pointer}ul{max-height:230px;overflow:auto}li{overflow-wrap:anywhere}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row select{flex:1;min-width:180px}.row input{flex:1;min-width:150px}#items{min-height:100px}.foot{border-top:1px solid var(--line);margin-top:20px;padding:14px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap}.staged{color:var(--accent)}code{overflow-wrap:anywhere}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent)}
+</style></head><body><main>
+<h1>Migration preflight</h1><p>Hobby Corner • product mapping review • local report</p>
+<div class="notice" id="notice"></div><div class="stats" id="stats"></div>
+<div class="controls"><label>Show <select id="view"><option value="review">Needs review</option><option value="cached">Cached / unverified mappings</option><option value="resolved">Resolved</option><option value="all">All</option><option value="staged">Staged decisions</option></select></label>
+<label>Area <select id="kind"><option>All</option><option>Supplier</option><option>Manufacturer</option><option>Category</option><option>Product Issues</option></select></label>
+<input id="search" placeholder="Search source, target or issue" aria-label="Search discrepancies"><label><input id="excluded" type="checkbox"> Include excluded-only groups</label></div>
+<p id="showing" aria-live="polite"></p><section id="items"></section><div class="foot"><button id="more">Show more groups</button><span id="count" aria-live="polite"></span><button class="primary" id="export" disabled>Download staged decisions (JSON)</button><button id="clear" disabled>Clear staged decisions</button></div><p>Decisions stay in this browser page until exported. No Lightspeed or mapping workbook writes. The JSON is a proposal, not an executable import.</p>
+</main>
+<script type="application/json" id="data">__PREFLIGHT_DATA__</script>
+<script>
+"use strict";
+const data=JSON.parse(document.getElementById("data").textContent), staged=new Map();
+const $=id=>document.getElementById(id);
+const node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el};
+const add=(parent,...children)=>{for(const c of children)parent.append(c);return parent};
+let limit=40;
+const review=data.groups.filter(g=>g.state==="NEEDS_REVIEW"&&g.candidate_count>0);
+const affected=new Set(review.flatMap(g=>g.items.filter(i=>i.status!=="EXCLUDE").map(i=>i.id)));
+$("notice").textContent=(data.verified_live?"Live Lightspeed reference read completed at scan time.":"Workbook cache only: mappings are NOT live verified. Use live mode before approval.")+" Source export: "+data.source_time+". Report: "+data.report_time+". No commits enabled. Product status is preliminary; existing-Lightspeed code collisions, image files, customer data and unused RMS master records are not checked by this milestone.";
+for(const [label,value] of [["Products scanned",data.products],["Unique candidate issues",review.length],["Affected candidate products",affected.size],["Resolved groups",data.groups.filter(g=>g.state==="RESOLVED").length]]){add($("stats"),add(node("div",undefined,"stat"),node("small",label),node("strong",String(value))))}
+function updateCount(){ $("count").textContent=staged.size+" staged decision(s)"; $("export").disabled=staged.size===0;$("clear").disabled=staged.size===0}
+function option(select,label,value){const o=node("option",label);o.value=value;select.append(o)}
+function render(){
+ const q=$("search").value.toLowerCase(), view=$("view").value, kind=$("kind").value;
+ const matches=data.groups.filter(g=>(view==="all"||(view==="staged"?staged.has(g.id):g.state===({review:"NEEDS_REVIEW",cached:"CACHED",resolved:"RESOLVED"}[view])))&&(kind==="All"||kind===g.kind)&&($("excluded").checked||g.candidate_count>0)&&(!q||[g.source,g.target,g.reason].some(v=>v.toLowerCase().includes(q))));
+ $("items").replaceChildren();$("showing").textContent="Showing "+Math.min(limit,matches.length)+" of "+matches.length+" grouped results";$("more").hidden=matches.length<=limit;
+ for(const g of matches.slice(0,limit)){
+  const card=node("article"), head=node("header"), name=add(node("div"),node("small",g.kind),node("h2",g.source));
+  add(head,name,node("span",g.candidate_count+" candidate / "+g.count+" total"));add(card,head,node("p",g.reason,g.state==="NEEDS_REVIEW"?"reason":"resolved"));
+  if(g.target)add(card,node("p","Current destination: "+g.target+(g.target_uuid?" • "+g.target_uuid:"")));
+  const detail=node("details");detail.append(node("summary","Affected products ("+g.count+")"));detail.addEventListener("toggle",()=>{if(detail.open&&detail.childElementCount===1){const list=node("ul");for(const i of g.items)list.append(node("li",i.sku+" — "+i.description+" ["+i.status+"]"));detail.append(list)}});card.append(detail);
+  if(g.state==="NEEDS_REVIEW"){
+   const form=node("div",undefined,"row"), action=node("select");action.setAttribute("aria-label","Action for "+g.source);option(action,"Select decision","");option(action,"Hold for investigation","hold");option(action,"Propose exclusion (approval required)","exclude");
+   if(data.options[g.kind]){option(action,"Map to existing destination","map");option(action,"Propose create missing destination","create")}
+   const search=node("input");search.placeholder="Filter destinations";search.setAttribute("aria-label","Filter destinations");const dest=node("select");dest.setAttribute("aria-label","Destination");const created=node("input");created.placeholder="Proposed new name / full path";created.setAttribute("aria-label","Proposed name");created.value=g.source;
+   const previous=staged.get(g.id);let remembered=previous&&previous.destination_uuid||"";
+   function fill(){const term=search.value.toLowerCase();dest.replaceChildren();option(dest,"Choose destination","");for(const o of data.options[g.kind]||[]){if(!term||o.name.toLowerCase().includes(term)||o.uuid===remembered)option(dest,o.name,o.uuid)}dest.value=remembered}
+   fill();search.oninput=fill;dest.onchange=()=>{remembered=dest.value};if(previous){action.value=previous.action;if(previous.proposed_name)created.value=previous.proposed_name}
+   const button=node("button",previous?"Update staged":"Stage decision"), label=node("span",previous?"Staged • not committed":"","staged");
+   function sync(){search.hidden=dest.hidden=action.value!=="map";created.hidden=action.value!=="create";button.disabled=!action.value}
+   action.onchange=sync;sync();
+   button.onclick=()=>{const a=action.value, target=(data.options[g.kind]||[]).find(o=>o.uuid===dest.value);if(a==="map"&&!target){label.textContent="Choose a destination.";return}if(a==="create"&&!created.value.trim()){label.textContent="Enter a proposed name.";return}staged.set(g.id,{issue_id:g.id,kind:g.kind,source_key:g.source_key,source:g.source,reason:g.reason,previous_destination:g.target,previous_uuid:g.target_uuid,action:a,destination_name:a==="map"?target.name:"",destination_uuid:a==="map"?target.uuid:"",proposed_name:a==="create"?created.value.trim():"",affected_item_ids:g.items.map(i=>i.id)});label.textContent="Staged • not committed";button.textContent="Update staged";updateCount()};
+   const remove=node("button","Unstage");remove.onclick=()=>{staged.delete(g.id);render()};add(form,action,search,dest,created,button,remove,label);card.append(form);
+  } $("items").append(card);
+ }
+ if(!matches.length)$("items").append(node("p","No groups match this filter. This does not establish cutover readiness."));
+ updateCount();
+}
+for(const id of ["view","kind","search","excluded"])$(id).addEventListener(id==="search"?"input":"change",()=>{limit=40;render()});
+$("more").onclick=()=>{limit+=40;render()};
+$("clear").onclick=()=>{staged.clear();render()};
+$("export").onclick=()=>{const payload={schema_version:1,proposal_only:true,source_hash:data.source_hash,workbook_hash:data.workbook_hash,report_time:data.report_time,verified_live:data.verified_live,decisions:[...staged.values()]};const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:"application/json"}));const a=node("a");a.href=url;a.download="rms-preflight-decisions.json";a.click();URL.revokeObjectURL(url)};
+render();
+</script></body></html>

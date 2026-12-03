@@ -350,3 +350,19 @@ Supplier-cost precedence for the controlled payload is the primary-supplier `RMS
 - Missing parent fallback category leaves in read-only mode now continue to the existing missing-UUID REVIEW gate rather than stopping setup; explicitly authorized category creation still fails if verification fails.
 - Offline tests: `python -m unittest discover -s migration/product_migration -p 'test_v*.py' -v`.
 - Remaining limitation: this compares referenced product data only; unused supplier/department/category master records and orphaned alias/supplier-list records still need direct master-table export/reconciliation. v68 bridge reads are not a transactionally consistent snapshot. The owner must validate a fresh export and real Lightspeed read-only setup before any controlled writes.
+
+
+### Migration Preflight M1 — local grouped review (2026-12-03)
+
+Additive development milestone; v70 notebook and migration writer unchanged. This is a local browser report, **not deployed** and not a commit tool. A downloaded current LS: importer XLSX is required (the old attached workbook is historical only). Install Python 3.11+ and dependencies:
+
+```powershell
+python -m pip install pandas requests openpyxl
+python migration/product_migration/preflight.py --csv "C:\path\HCDB Test Items.csv" --workbook "C:\path\LS importer.xlsx" --output rms-preflight.html
+```
+
+The matching manifest must be beside the CSV; existing v70 age/hash/count/schema checks and leading-zero preservation apply. Open the generated HTML locally. Use `--live` to read paginated supplier/brand/category references with authorized Lightspeed credentials (environment variables LIGHTSPEED_DOMAIN/LIGHTSPEED_TOKEN or hidden token prompt). No API write, Sheet write, inventory import, product create or deployment is performed. Use a read-only token where available. The live adapter uses existing supplier/category reads with category creation disabled; brand read follows existing endpoint and version cursor conventions. Workbook-only scans label known mappings CACHED rather than verified.
+
+Default **Needs review** hides resolved and cached-consistent mappings and excluded-only discrepancies. Toggle them explicitly. The report groups supplier by source ID/name, brand by normalized name, category by source department/category IDs/names, and product code collisions by conflicting code. Inspect affected rows, search destinations, stage a mapping/create/exclude/hold proposal and download JSON with source/workbook hashes. No automatic changes, no live commit, no approved cutover. Creation and exclusion are proposals only. Local files contain product data; do not upload publicly. Report generation refuses overwrite. Decisions are lost on page reload unless exported.
+
+Known limitations: no live existing-product-code sweep, image filesystem checks, direct unused master/orphan audit, customer review or provider commit integration yet; preliminary READY/REVIEW/EXCLUDE counts are from existing analysis, not full notebook UUID/write gates. Live mapping data may change after capture. Cached workbook formula values may be stale; verified latest mapping workbook must be used. Horizon Rockets v67 conditional policy retained and must be explicitly replaced in code/policy if the owner chooses a different rule. Product identity exceptions require ownership review; no blanket barcode reassignment. January P0 customer/Rewards continuity remains separate. Next M2: test real read-only report with fresh export, implement durable draft sessions and revalidated mapping-only commit plan, then separately authorized reference creation and final Colab recheck. Do not create a parallel foundation writer.
