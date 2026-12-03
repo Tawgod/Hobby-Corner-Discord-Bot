@@ -35,7 +35,7 @@ def _safe_preview(result, revision):
     return (set(p) == {'content', 'allowed_mentions'}
             and p['allowed_mentions'] == {'parse': [], 'users': users, 'roles': roles, 'replied_user': False}
             and type(p['content']) is str and p['content'].startswith(prefix)
-            and re.fullmatch(r'[A-Za-z ]{1,80} - fictional notification preview\.', p['content'][len(prefix):]) is not None)
+            and re.fullmatch(r'(?=[A-Za-z -]{1,80} - fictional notification preview\.$)[A-Za-z]+(?:[ -][A-Za-z]+)* - fictional notification preview\.', p['content'][len(prefix):]) is not None)
 
 
 async def deliver_test(*, enabled=False, context, tool, event, request_key, ports):
