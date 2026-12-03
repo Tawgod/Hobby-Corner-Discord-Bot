@@ -8,6 +8,7 @@ import getpass
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -85,10 +86,19 @@ def cache_catalog(tabs):
     }
 
 
+def normalize_api_domain(value):
+    """Restrict credential-bearing requests to a Lightspeed Retail store host."""
+    domain = str(value or "").strip().lower().rstrip("/")
+    match = re.fullmatch(r"(?:https://)?([a-z0-9][a-z0-9-]*)(?:\.retail\.lightspeed\.app)?", domain)
+    if not match:
+        raise RuntimeError("Enter a Lightspeed Retail store prefix or its HTTPS retail.lightspeed.app host.")
+    return match.group(1)
+
+
 def fetch_brand_catalog(*, api_domain, token, timeout=45):
     """GET-only full catalog for preflight dropdowns, using existing API/cursor convention."""
     import requests
-    base = api_domain.rstrip("/") if api_domain.startswith("https://") else f"https://{api_domain}.retail.lightspeed.app"
+    base = f"https://{normalize_api_domain(api_domain)}.retail.lightspeed.app"
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json",
                "User-Agent": "HobbyCorner-MigrationPreflight/1.0"}
     records = []
@@ -130,9 +140,9 @@ def fetch_brand_catalog(*, api_domain, token, timeout=45):
 
 def live_catalog(tabs, *, api_domain, token):
     # Explicitly read-only; no Sheet writes, no creation, no inventory access.
-    if not api_domain or not token or not (api_domain.startswith("https://") or
-            ("/" not in api_domain and ":" not in api_domain)):
-        raise RuntimeError("Provide a Lightspeed store domain and authorized read token.")
+    if not token:
+        raise RuntimeError("Provide an authorized Lightspeed read token.")
+    api_domain = normalize_api_domain(api_domain)
     suppliers = fetch_live_supplier_catalog(api_domain=api_domain, token=token)
     brands = fetch_brand_catalog(api_domain=api_domain, token=token)
     _, categories = audit_and_reconcile_category_catalog(

@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 import pandas as pd
 
-from preflight import REQUIRED_COLUMNS, scan, render_report, fetch_brand_catalog, live_catalog, index_rows
+from preflight import REQUIRED_COLUMNS, scan, render_report, fetch_brand_catalog, live_catalog, index_rows, normalize_api_domain
 
 
 def fixtures():
@@ -41,6 +41,16 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(review[0]["source_key"],["9","missing"])
         self.assertTrue(any(g["source"]=="New Live" and g["state"]=="RESOLVED" for g in r["groups"]))
         self.assertIn({"name":"New Live","uuid":"s3"},r["options"]["Supplier"])
+
+    def test_only_lightspeed_store_host_accepted(self):
+        self.assertEqual(normalize_api_domain("https://Test-Shop.retail.lightspeed.app/"), "test-shop")
+        self.assertEqual(normalize_api_domain("test-shop"), "test-shop")
+        for bad in ("https://other.example", "http://test-shop.retail.lightspeed.app",
+                    "https://test-shop.retail.lightspeed.app.evil.example", "test-shop/path",
+                    "https://test-shop.retail.lightspeed.app@evil.example"):
+            with self.subTest(domain=bad):
+                with self.assertRaises(RuntimeError):
+                    normalize_api_domain(bad)
 
     def test_cached_mode_not_live_verified(self):
         tabs,cat,item=fixtures()
