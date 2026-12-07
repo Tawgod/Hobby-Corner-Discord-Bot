@@ -27,6 +27,18 @@ class BundleTests(unittest.TestCase):
     def test_duplicate_customer(self):
         self.sets['customers']*=2
         with self.assertRaises(ValueError): self.run_review()
+    def test_source_only(self):
+        self.evidence=dict(source='fictional',cutoff=self.cutoff,observed_at=self.as_of)
+        r=self.run_review(); self.assertEqual(r['source_only_pretax_under_proposed_rules'],'100.00'); self.assertIsNone(r['source_eligible_pretax']); self.assertEqual(r['credit_status'],{'BLOCK_IDENTITY':1}); self.assertFalse(r['apply_allowed'])
+    def test_invalid_legacy_discount(self):
+        self.sets['customers'][0]['LegacyDiscount']='110'
+        with self.assertRaises(ValueError): self.run_review()
+    def test_cross_account_receipt_duplicate(self):
+        self.sets['customers'].append(dict(RMSCustomerID='0002',AccountBalance='-5',Employee='0',LegacyDiscount='0'))
+        self.evidence['mappings']['0002']='LS2'; self.evidence['destination'].append(dict(uuid='LS2',rms_id='0002'))
+        for rid,uid in [('0001','LS1'),('0002','LS2')]:
+            self.evidence['credit'][rid]=dict(source_key=rid,target_id=uid,complete=True,unknown_effect=False,receipts=[dict(receipt_id='same',source_key=rid,target_id=uid,verified=True,signed_migration_amount='5')])
+        self.assertEqual(self.run_review()['credit_status'],{'BLOCK_DUPLICATE_RECEIPT_ACROSS_BUNDLE':2})
     def test_no_employee_inference(self):
         self.sets['customers'][0]['Employee']=''
         with self.assertRaises(ValueError): self.run_review()
