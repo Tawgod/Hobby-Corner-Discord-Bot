@@ -1,6 +1,6 @@
 """Offline Python/Node reciprocal test using the exact reviewed Admin resolver.
 
-Run: python january_delivery_reciprocal_test.py /path/to/notification-preview.mjs
+Run: python january_delivery_reciprocal_test.py /path/to/notification-preview.mjs [orders-notification-test-mode.mjs]
 No Discord SDK, credentials, network, or production data required.
 """
 import hashlib
@@ -12,14 +12,15 @@ import unittest
 from copy import deepcopy
 from january_test_delivery import deliver_test
 
-ADMIN_BLOB = '9fe5973fa71d496d1075bc4c094e40d655416948'
-EVENTS = ('special-order.ready', 'special-order.ready-review', 'preorder.announcement',
+ADMIN_BLOB = '9a5e5c54f7604fb048efaf9c2da6285d2c8f5639'
+EVENTS = ('special-order.pickup-reminder', 'special-order.ready', 'special-order.ready-review', 'preorder.announcement',
           'preorder.ready', 'gw-preorder.announcement', 'gw-preorder.confirmation',
           'gw-preorder.auto-submit-failure', 'gw-preorder.update', 'gw-preorder.staff-submitted',
           'gw-preorder.submission-summary', 'receiving.ready', 'timeclock.open-shift')
 G, C, U, R, M = (str(10000000000000000 + i) for i in range(5))
 BASE = dict(guildId=G, channelId=C, userId=U, roleId=R)
 MODULE = None
+ORDERS_MODULE = None
 
 
 def verify_source(path):
@@ -89,6 +90,27 @@ class Reciprocal(unittest.IsolatedAsyncioTestCase):
                                  dict(parse=[], users=[U], roles=[R], replied_user=False))
                 self.assertEqual(len(p.completed), 1)
 
+    async def test_orders_effective_mode_and_reminder_override(self):
+        if ORDERS_MODULE is None:
+            self.skipTest('Pass the Orders mode module for cross-tool coverage')
+        p = Ports()
+        p.snapshot['mode'] = 'normal'
+        p.snapshot['eventOverrides']['special-order.pickup-reminder'] = dict(BASE, channelId=M)
+        script = ('import {projectOrdersDiscordSettings as project} from '
+                  + json.dumps(ORDERS_MODULE.as_uri())
+                  + '; import fs from "node:fs"; console.log(JSON.stringify(project(JSON.parse(fs.readFileSync(0,"utf8")))));')
+        args = dict(settings=p.snapshot, toolMode=dict(tool='unified-orders', mode='test', revision='m1'),
+                    expectedSettingsRevision='r1', expectedModeRevision='m1')
+        projected = json.loads(subprocess.run(
+            ['node', '--input-type=module', '-e', script], input=json.dumps(args),
+            capture_output=True, text=True, timeout=10, check=True).stdout)
+        self.assertEqual(projected['modeRevision'], 'm1')
+        p.snapshot = projected['snapshot']
+        result = await self.invoke(p, 'special-order.pickup-reminder')
+        self.assertEqual(result['status'], 'TEST_DELIVERED')
+        self.assertEqual(p.sent[0]['destination']['channelId'], M)
+        self.assertIn('pickup reminder', p.sent[0]['payload']['content'])
+
     async def test_event_override_wins_whole_destination(self):
         p = Ports()
         p.snapshot['toolOverrides']['unified-orders'] = dict(BASE, userId=None)
@@ -140,8 +162,10 @@ class Reciprocal(unittest.IsolatedAsyncioTestCase):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         raise SystemExit(__doc__)
+    if len(sys.argv) == 3:
+        ORDERS_MODULE = Path(sys.argv.pop()).resolve(strict=True)
     MODULE = Path(sys.argv.pop()).resolve(strict=True)
     verify_source(MODULE)
     unittest.main(verbosity=2)
