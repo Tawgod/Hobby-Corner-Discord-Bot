@@ -1318,9 +1318,18 @@ def select_test_batch(
     size: int = 12,
     exclude_skus: Optional[Iterable[str]] = None,
     random_seed: Optional[int] = None,
+    mode: str = "SAMPLE",
 ) -> pd.DataFrame:
     """
-    Pick a varied, representative, fully mapped READY batch.
+    Pick a fully mapped READY batch.
+
+    mode="SAMPLE" (default) picks a varied, representative batch for controlled
+    testing. Its scoring compares every eligible row against every pick, so it
+    is only suitable for small batches.
+
+    mode="CUTOVER" takes the next eligible rows in stable SKU order, skipping
+    prior successes and duplicate SKUs. It runs in linear time and is the mode
+    for migrating the whole catalog in large resumable batches.
 
     Coverage is still prioritized across category, supplier, image state,
     web-description state, reorder state, and inactive/DoNotOrder state, but
@@ -1365,6 +1374,21 @@ def select_test_batch(
         raise ValueError(
             "No new fully mapped READY products are available after excluding prior live-test SKUs."
         )
+
+    batch_mode = _text(mode).upper()
+    if batch_mode not in {"SAMPLE", "CUTOVER"}:
+        raise ValueError(f"Unknown batch mode '{mode}'. Use SAMPLE or CUTOVER.")
+    if batch_mode == "CUTOVER":
+        ordered = eligible[eligible["_sku"].astype(str).str.strip() != ""].copy()
+        ordered["_sku_key"] = ordered["_sku"].astype(str).str.strip().str.casefold()
+        ordered = (
+            ordered.sort_values("_sku_key", kind="mergesort")
+            .drop_duplicates("_sku_key", keep="first")
+            .head(size)
+        )
+        if ordered.empty:
+            raise ValueError("Unable to select a cutover batch.")
+        return ordered.drop(columns=["_sku", "_sku_key"], errors="ignore").reset_index(drop=True)
 
     eligible["_category"] = eligible.get(
         "LS_Category_Path", pd.Series("", index=eligible.index)
@@ -1729,7 +1753,49 @@ def payload_contains_opening_inventory(payload: Dict[str, Any]) -> bool:
     return walk(payload)
 
 
-def find_picture_path(picture_name: Any, search_roots: Iterable[str]) -> Optional[str]:
+_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
+
+
+def build_picture_index(search_roots: Iterable[str]) -> List[Tuple[str, Dict[str, Any]]]:
+    """
+    Walk each image root once and index its files, so a large batch does not
+    re-walk Google Drive for every product. Pass the result to
+    find_picture_path(..., index=...). Lookup rules are unchanged.
+    """
+    import os
+
+    index: List[Tuple[str, Dict[str, Any]]] = []
+    for root in search_roots:
+        root = _text(root)
+        if not root or not os.path.isdir(root):
+            continue
+        top_level = set()
+        by_name: Dict[str, List[str]] = {}
+        by_stem: Dict[str, List[str]] = {}
+        try:
+            for current_root, _, files in os.walk(root):
+                for filename in files:
+                    candidate = os.path.join(current_root, filename)
+                    if not os.path.isfile(candidate):
+                        continue
+                    if os.path.normpath(current_root) == os.path.normpath(root):
+                        top_level.add(filename)
+                    folded = filename.casefold()
+                    by_name.setdefault(folded, []).append(candidate)
+                    stem, ext = os.path.splitext(folded)
+                    if ext in _IMAGE_EXTENSIONS:
+                        by_stem.setdefault(stem, []).append(candidate)
+        except OSError:
+            continue
+        index.append((root, {"top": top_level, "name": by_name, "stem": by_stem}))
+    return index
+
+
+def find_picture_path(
+    picture_name: Any,
+    search_roots: Iterable[str],
+    index: Optional[List[Tuple[str, Dict[str, Any]]]] = None,
+) -> Optional[str]:
     """
     Resolve PictureName against one or more local/Drive folders.
 
@@ -1758,6 +1824,23 @@ def find_picture_path(picture_name: Any, search_roots: Iterable[str]) -> Optiona
     image_extensions = {
         ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff"
     }
+
+    if index is not None:
+        for root, entry in index:
+            if basename in entry["top"]:
+                return os.path.join(root, basename)
+            unique_full = list(dict.fromkeys(entry["name"].get(wanted, [])))
+            if unique_full:
+                return unique_full[0]
+            unique_stem = list(dict.fromkeys(
+                path for path in entry["stem"].get(wanted_stem, [])
+                if os.path.basename(path).casefold() != wanted
+            ))
+            if len(unique_stem) == 1:
+                return unique_stem[0]
+            if len(unique_stem) > 1:
+                return None
+        return None
 
     for root in search_roots:
         root = _text(root)
@@ -2217,9 +2300,32 @@ def execute_controlled_product_write(
     except Exception as exc:
         result["Status"] = "ERROR"
         result["Error"] = str(exc)
+        result["Error Type"] = type(exc).__name__
+        response = getattr(exc, "response", None)
+        if response is not None and getattr(response, "status_code", None):
+            result["HTTP Status"] = response.status_code
 
     return result
 
+
+_STOP_HTTP_STATUSES = {401, 403, 429}
+_STOP_ERROR_TYPES = {"ConnectionError", "Timeout", "ReadTimeout", "ConnectTimeout", "SSLError"}
+
+
+def is_batch_stopping_error(result: Dict[str, Any]) -> bool:
+    """
+    True when a failed product means the rest of the batch should not run:
+    an expired/invalid token, missing permission, rate limiting, or a lost
+    connection. Product-specific validation errors do not stop the batch.
+    """
+    if _text(result.get("Status")).upper() != "ERROR":
+        return False
+    if _text(result.get("Error Type")) in _STOP_ERROR_TYPES:
+        return True
+    status = result.get("HTTP Status")
+    if status in _STOP_HTTP_STATUSES:
+        return True
+    return bool(re.search(r"\bfailed (401|403|429)\b", _text(result.get("Error"))))
 
 
 def execute_controlled_batch(
@@ -2231,11 +2337,21 @@ def execute_controlled_batch(
     image_search_roots: Iterable[str] = (),
     repair_existing_product_ids: Optional[Iterable[str]] = None,
     max_writes: Optional[int] = None,
+    on_result: Optional[Any] = None,
+    stop_on_service_error: bool = True,
 ) -> pd.DataFrame:
     """
-    Execute the configured test batch and return one result row per item.
+    Execute the configured batch and return one result row per item.
 
     max_writes is the explicit user-configured guardrail.
+
+    on_result, when given, is called with each product's result as soon as it
+    finishes, so results can be saved before the batch ends (a Colab
+    disconnect then loses nothing already written).
+
+    With stop_on_service_error (default), the batch stops after an expired
+    token, permission error, rate limit or lost connection. Remaining rows are
+    returned as NOT_ATTEMPTED and are not sent to on_result.
     """
     if max_writes is not None and max_writes <= 0:
         raise ValueError("Configured product-write limit must be greater than zero.")
@@ -2246,11 +2362,24 @@ def execute_controlled_batch(
             f"Controlled test contains {len(payloads)} products; configured batch size is {max_writes}."
         )
 
+    picture_index = build_picture_index(image_search_roots)
+    repair_ids = set(repair_existing_product_ids or [])
+
     results = []
+    stopped = False
     for idx, payload in enumerate(payloads):
         row = preview.iloc[idx]
+        if stopped:
+            results.append({
+                "SKU": _text(row.get("SKU")),
+                "Status": "NOT_ATTEMPTED",
+                "Run ID": _text(row.get("Run ID")),
+                "Error": "",
+                "Opening Inventory": 0,
+            })
+            continue
         picture_name = row.get("Picture Source", "")
-        picture_path = find_picture_path(picture_name, image_search_roots)
+        picture_path = find_picture_path(picture_name, image_search_roots, index=picture_index)
         payload_for_write = dict(payload)
         flags = list(payload_for_write.get("_migration_flags") or [])
         if not picture_path and "Missing Picture" not in flags:
@@ -2262,7 +2391,7 @@ def execute_controlled_batch(
             api_domain=api_domain,
             token=token,
             picture_path=picture_path,
-            repair_existing_product_ids=repair_existing_product_ids,
+            repair_existing_product_ids=repair_ids,
         )
         write_result["Run ID"] = _text(row.get("Run ID"))
         write_result["Picture Source"] = _text(picture_name)
@@ -2283,6 +2412,10 @@ def execute_controlled_batch(
         write_result["Review Flags"] = ",".join(existing_flags)
         write_result["Opening Inventory"] = 0
         results.append(write_result)
+        if on_result is not None:
+            on_result(write_result)
+        if stop_on_service_error and is_batch_stopping_error(write_result):
+            stopped = True
 
     return pd.DataFrame(results)
 

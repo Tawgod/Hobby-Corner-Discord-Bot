@@ -373,3 +373,13 @@ M1 browser acceptance uses a fictional HTML report and headless Chromium, coveri
 ### M1.1 — Windows historical-test package
 
 Use the Windows package from the branch-specific CI artifact or the source launcher `Run-Preflight.bat` in this directory. See `PREFLIGHT-QUICKSTART.txt`. No production service required. GUI defaults to historical test mode and cache-only reference lookup. Historical mode allows older matched manifest pairs or an absent manifest explicitly marked unverified; a present invalid manifest still fails closed. Decision-critical fields remain required, optional absent fields are warned, original code strings retained. Fresh default CLI and v70 notebook safety gates are unchanged. Local HTML supports export and restore of staged proposals only for identical source/workbook hashes, verification mode, issue identity, affected IDs and current destination. Resolved/cached mappings remain hidden by default but can be opened to propose changes. No changes to mapping sheets or Lightspeed. Windows package build and browser tests use synthetic data only. 
+
+
+### v72 — full-catalog batch size (2026-12-14)
+
+- New `PRODUCT_BATCH_MODE` in the top cell. `SAMPLE` (default) keeps the varied controlled-test picker. `CUTOVER` takes the next READY, fully mapped products in SKU order, skipping prior successes and duplicate SKUs, in linear time, so `TEST_BATCH_SIZE` can be raised to hundreds or thousands. Rerun setup and the write cell until setup reports 0 eligible after prior exclusions.
+- Image lookup walks each Drive image root once per batch instead of once per product. Lookup order and ambiguity rules are unchanged.
+- Each product result is appended to `Migration Run History` (and `Migration Failure Review` when it failed) as soon as it finishes, so a Colab disconnect loses nothing already written.
+- The batch stops after an expired token (401), permission error (403), rate limit (429) or lost connection. Remaining rows show `NOT_ATTEMPTED` and stay eligible. Product-specific validation errors do not stop the batch.
+- Selection rules (stock, reorder, aging) are unchanged.
+- Offline tests: `python -m unittest discover -s migration/product_migration -p 'test_v*.py' -v`.
