@@ -2242,6 +2242,7 @@ def execute_controlled_batch(
     image_search_roots: Iterable[str] = (),
     repair_existing_product_ids: Optional[Iterable[str]] = None,
     max_writes: Optional[int] = None,
+    checkpoint=None,
 ) -> pd.DataFrame:
     """
     Execute the configured test batch and return one result row per item.
@@ -2268,6 +2269,8 @@ def execute_controlled_batch(
             flags.append("Missing Picture")
         if flags:
             payload_for_write["_migration_flags"] = flags
+        if checkpoint is not None:
+            checkpoint('PRODUCT_INTENT', row)
         write_result = execute_controlled_product_write(
             payload_for_write,
             api_domain=api_domain,
@@ -2293,6 +2296,8 @@ def execute_controlled_batch(
             existing_flags.append("missing_image")
         write_result["Review Flags"] = ",".join(existing_flags)
         write_result["Opening Inventory"] = 0
+        if checkpoint is not None:
+            checkpoint('PRODUCT_RECEIPT', row, write_result)
         results.append(write_result)
 
     return pd.DataFrame(results)
