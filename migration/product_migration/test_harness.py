@@ -1315,7 +1315,7 @@ def resolve_supplier_uuids_from_api(
 
 def select_test_batch(
     result: pd.DataFrame,
-    size: int = 12,
+    size: Optional[int] = 12,
     exclude_skus: Optional[Iterable[str]] = None,
     random_seed: Optional[int] = None,
 ) -> pd.DataFrame:
@@ -1329,8 +1329,8 @@ def select_test_batch(
 
     Pass random_seed only when a reproducible diagnostic batch is desired.
     """
-    if size <= 0:
-        raise ValueError("Test batch size must be greater than zero.")
+    if size is not None and (isinstance(size, bool) or not isinstance(size, int) or size <= 0):
+        raise ValueError("Test batch size must be a positive integer or None (all eligible).")
 
     eligible = result[
         (result["migration_status"] == "READY")
@@ -1365,6 +1365,15 @@ def select_test_batch(
         raise ValueError(
             "No new fully mapped READY products are available after excluding prior live-test SKUs."
         )
+
+    # Full selection does not need the quadratic representative sampler.
+    # Preserve original SKU text; exclude blanks and duplicate normalized SKUs.
+    if size is None:
+        sku_keys = eligible["_sku"].str.casefold()
+        eligible = eligible.loc[sku_keys.ne("") & ~sku_keys.duplicated(keep=False)]
+        if eligible.empty:
+            raise ValueError("No unique nonblank eligible SKUs remain for the full batch.")
+        return eligible.drop(columns=["_sku"]).reset_index(drop=True)
 
     eligible["_category"] = eligible.get(
         "LS_Category_Path", pd.Series("", index=eligible.index)
