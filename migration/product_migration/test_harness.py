@@ -1713,7 +1713,9 @@ def build_test_preview(
             "Payload JSON": json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
         })
 
-    return pd.DataFrame(preview_rows), payloads
+    # Keep schema even when a second pass has no missing products.
+    columns = ["Run ID","RMS Item ID","SKU","Name","Name Source","Web Description Trusted","LS Category Path","Category UUID","Brand","Brand UUID","Migration Flags","Primary Barcode","Primary Barcode Type","Product Codes","LS Supplier","Supplier UUID","Retail","Supplier Code","Supply Cost","Weight","Weight Unit","Picture Source","Image Upload Required","Missing Rich Fields","Review Flags","Reorder Point Proposed","Restock Level Proposed","Opening Inventory","Write Enabled","Payload JSON"]
+    return pd.DataFrame(preview_rows, columns=columns), payloads
 
 
 def payload_contains_opening_inventory(payload: Dict[str, Any]) -> bool:
