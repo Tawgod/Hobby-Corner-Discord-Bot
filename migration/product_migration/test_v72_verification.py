@@ -45,6 +45,12 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(out["Verification"].tolist()[:2],["IDENTITY_REVIEW"]*2)
         self.assertEqual(v.eligible_retry_skus(out),set())
 
+    def test_recreated_product_with_old_extinct_history_id(self):
+        old=v.records([["SKU","Status","Product ID"],["001","CREATED","gone"],["001","CREATED","new"]])
+        out=reconcile(source("001"),old,[prod("001","new")])
+        self.assertEqual(out.iloc[0]["Verification"],"PRESENT_FIELD_REVIEW")
+        self.assertEqual(v.eligible_retry_skus(out),set())
+
     def test_history_only_missing_never_recreates(self):
         out=reconcile(source("new"),v.records([["SKU","Status","Product ID"],["removed","CREATED","gone"]]),[])
         self.assertEqual(out["Verification"].tolist(),["MISSING_NEW","MISSING_NOT_ELIGIBLE"])

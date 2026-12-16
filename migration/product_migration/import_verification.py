@@ -206,12 +206,12 @@ def reconcile(source, history, catalog, *, category_uuid_map, supplier_uuid_map,
         status, note, pid, diff, unavailable = "", "", "", [], []
         if not k or (not history_only and source_counts[k]>1):
             status,note="IDENTITY_REVIEW","Blank or duplicate RMS SKU"
-        elif len(matches)>1 or len(prior)>1:
-            status,note="IDENTITY_REVIEW","Multiple Lightspeed matches or historical IDs"
+        elif len(matches)>1 or len(active_prior)>1:
+            status,note="IDENTITY_REVIEW","Multiple live Lightspeed matches or historical IDs still present"
         elif matches:
             pid=next(iter(matches))
             actual=by_id[pid]
-            if actual["sku"] != sku or (prior and pid not in prior) or (owners-{pid}):
+            if actual["sku"] != sku or (prior and pid not in prior) or (active_prior-{pid}) or (owners-{pid}):
                 status,note="IDENTITY_REVIEW","SKU spelling, recorded ID or another code owner conflicts"
             elif history_only or not eligible:
                 status,note="PRESENT","Exact SKU exists; field comparison not attempted for non-READY/history-only row"
