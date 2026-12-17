@@ -387,3 +387,6 @@ Grouped READY/REVIEW supplier and brand gaps, existing field mismatch CSV, autho
 
 ### 2026-12-17 v74 — Owner-approved unmatched reference handling
 Use existing unique live exact/explicit references. Unmatched source suppliers continue to use existing Other; missing or ambiguous explicit supplier UUIDs remain held. Confirmed NAME_NOT_FOUND brands are intentionally unassigned, duplicate names held, and automatic brand creation disabled. Unmatched category and missing mapped destinations use General > Other only if it exists as a unique live leaf; otherwise remain REVIEW. Preserve existing exact/parent mappings, duplicate category gates, source conflicts, eligibility and zero stock. No automatic category creation required; last rehearsal found General > Other missing, so Owner may need to create it once. No provider mutations performed.
+
+### v74.1 — Owner correction
+Unmatched categories use the existing `General > No Category` leaf, not `General > Other`. No category creation is needed. Unique live leaf verification and all other v74 rules remain unchanged.
