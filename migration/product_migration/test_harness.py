@@ -2171,7 +2171,7 @@ def execute_controlled_product_write(
         # authoritative result rather than treating POST /api/2.0's ignored
         # has_inventory field as the source of truth.
         if not result["Inventory Tracking Verified"]:
-            result["Inventory Tracking Verified"] = bool(data.get("has_inventory"))
+            result["Inventory Tracking Verified"] = data.get("has_inventory") is True
 
         result["Product Fields Verified"] = all([
             result["Name Verified"],
@@ -2466,7 +2466,9 @@ def ensure_inventory_tracking_enabled(
         return body.get("data", body) if isinstance(body, dict) else {}
 
     before = read_product()
-    was_enabled = bool(before.get("has_inventory"))
+    if type(before.get("has_inventory")) is not bool:
+        raise RuntimeError("Product detail did not return boolean has_inventory; tracking state unverified.")
+    was_enabled = before["has_inventory"]
     if not was_enabled:
         update = requests.put(
             f"{base_host}/api/2.1/products/{product_id}",
@@ -2480,7 +2482,7 @@ def ensure_inventory_tracking_enabled(
             )
 
     after = read_product()
-    enabled = bool(after.get("has_inventory"))
+    enabled = after.get("has_inventory") is True
     if not enabled:
         raise RuntimeError(
             f"Inventory tracking did not read back enabled for product {product_id}."

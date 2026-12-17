@@ -390,3 +390,6 @@ Use existing unique live exact/explicit references. Unmatched source suppliers c
 
 ### v74.1 — Owner correction
 Unmatched categories use the existing `General > No Category` leaf, not `General > Other`. No category creation is needed. Unique live leaf verification and all other v74 rules remain unchanged.
+
+### v75 — 2026-12-17
+One Google authorization entry point and cached Sheets client; Drive mount may require separate Google consent. Fixed 96-hour read-only / six-hour live limits, manifest and hash recheck before write operations. Tracking pilot FIRST_FIVE, explicit SKU list or ALL, count confirmation and existing zero-stock checks; detail verification requires boolean has_inventory. Grouped field discrepancy counts and identity conflict report. v74.1 regression passed and owner read-only rehearsal confirmed 10,861 missing eligible, 137 tracking repair candidates, empty grouped supplier/brand gaps. No live writes authorized or performed.
