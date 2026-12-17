@@ -659,6 +659,7 @@ def analyze_candidates(
     supplier_map: dict,
     category_catalog_paths: Optional[Iterable[str]] = None,
     supplier_discovery_status: Optional[dict] = None,
+    approved_category_fallback: str = "",
 ) -> pd.DataFrame:
     rows = []
 
@@ -702,19 +703,20 @@ def analyze_candidates(
                 category_name_recovered = True
 
         if not intentional_category_exclusion and not category_path:
-            category_path = "General > No Category"
+            category_path = approved_category_fallback or "General > No Category"
             fallback_applied = True
 
         result["LS_Category_Path"] = category_path
         result["Category_Mapped"] = bool(
             (cat and cat.get("path")) or category_name_recovered
+            or (fallback_applied and approved_category_fallback)
         )
         result["Category_Name_Recovered"] = category_name_recovered
         result["Category_Fallback_Applied"] = fallback_applied
         result["Category_Fallback_Needs_Create"] = False
         result["Category_Intentionally_Excluded"] = intentional_category_exclusion
         result["Migration_Review_Flags"] = (
-            "unmapped_category_fallback" if fallback_applied else ""
+            ("approved_category_other" if approved_category_fallback else "unmapped_category_fallback") if fallback_applied else ""
         )
 
         if intentional_category_exclusion:
@@ -780,7 +782,7 @@ def analyze_candidates(
             result["Migration_Review_Flags"] = ",".join(
                 p for p in [result["Migration_Review_Flags"], flag] if p
             )
-        if fallback_applied and not intentional_category_exclusion:
+        if fallback_applied and not intentional_category_exclusion and not approved_category_fallback:
             mapping_reasons.append(
                 "Unmapped category - proposed fallback is General > No Category"
             )
