@@ -1,5 +1,6 @@
 """Migration rehearsal reports and explicitly approved, zero-stock tracking repair."""
 import json
+import time
 import os
 from pathlib import Path
 from datetime import datetime, timezone
@@ -19,7 +20,7 @@ class Checkpoint:
         self.path=folder/(datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")+"-"+uuid.uuid4().hex[:8]+".jsonl")
         self.context={"store":host(store),"source_sha256":source_hash,"run_id":run_id}
         with self.path.open("x",encoding="utf8") as f:
-            f.write(json.dumps({"event":"START",**self.context})+"\n")
+            f.write(json.dumps({"event":"START","utc":datetime.now(timezone.utc).isoformat(),**self.context})+"\n")
             f.flush()
             os.fsync(f.fileno())
     def __call__(self, event, row, receipt=None):
@@ -66,7 +67,9 @@ def tracking_preview(report,*,api_domain,token):
         report["Field Differences"].str.contains("inventory tracking",regex=False) |
         report["Unavailable Fields"].str.contains("inventory tracking",regex=False))]
     out=[]
-    for _,r in affected.iterrows():
+    for index,(_,r) in enumerate(affected.iterrows(),1):
+        if index == 1 or index % 10 == 0:
+            print(f"Detail verification {index}/{len(affected)}",flush=True)
         pid,sku=text(r["Product ID"]),text(r["SKU"])
         historical=set(text(r["Historical IDs"]).split(" | "))
         entry={"SKU":sku,"Product ID":pid,"Migration ID Match":pid in historical,"Status":"","Error":""}
@@ -101,7 +104,7 @@ def inventory_levels(pid,*,api_domain,token):
     return out
 
 
-def repair_tracking(preview,approved_skus,*,api_domain,token,checkpoint):
+def repair_tracking(preview,approved_skus,*,api_domain,token,checkpoint,progress=None,before_product=None):
     """Only explicit approved, migration-owned, confirmed false, zero-stock products.
     Stop on first uncertainty; do not automatically retry a PUT."""
     allowed=preview.loc[preview["Status"].eq("REPAIR_ELIGIBLE") & preview["Migration ID Match"]]
@@ -109,27 +112,43 @@ def repair_tracking(preview,approved_skus,*,api_domain,token,checkpoint):
     if not approved or len(set(approved))!=len(approved) or not set(approved).issubset(set(allowed["SKU"])):
         raise ValueError("Supply unique explicit approved eligible SKUs.")
     results=[]
-    for _,r in allowed.loc[allowed["SKU"].isin(approved)].iterrows():
+    started=time.monotonic()
+    for index,(_,r) in enumerate(allowed.loc[allowed["SKU"].isin(approved)].iterrows(),1):
         pid,sku=r["Product ID"],r["SKU"]
+        if before_product is not None:
+            before_product()
+        item_started=time.monotonic()
+        def report(stage):
+            if progress is not None:
+                progress(index,len(approved),sku,stage,time.monotonic()-started,time.monotonic()-item_started)
+        report("Checking product detail")
         live=detail(pid,sku,api_domain=api_domain,token=token)
         if live["has_inventory"]:
             results.append({"SKU":sku,"Product ID":pid,"Status":"ALREADY_ENABLED"})
+            report("Already enabled")
             continue
+        report("Checking zero stock")
         before=inventory_levels(pid,api_domain=api_domain,token=token)
         if any(q!=0 for q in before.values()):
             raise RuntimeError(f"{sku}: nonzero stock; held for manual review.")
+        report("Writing checkpoint intent")
         checkpoint("TRACKING_INTENT",r)
+        report("Sending tracking PUT")
         res=requests.put(host(api_domain)+f"/api/2.1/products/{pid}",
             headers={"Authorization":f"Bearer {token}","Accept":"application/json"},
             json={"common":{"track_inventory":True}},timeout=45,allow_redirects=False)
         if not res.ok:
             raise RuntimeError(f"{sku}: tracking PUT uncertain (HTTP {res.status_code}); reconcile before retry.")
+        report("Verifying stock")
         after=inventory_levels(pid,api_domain=api_domain,token=token)
+        report("Verifying product detail")
         verified=detail(pid,sku,api_domain=api_domain,token=token)
         if not verified["has_inventory"] or any(q!=0 for q in after.values()) or any(after.get(k,Decimal(0))!=q for k,q in before.items()):
             raise RuntimeError(f"{sku}: tracking/stock read-back failed; stop and reconcile.")
         receipt={"SKU":sku,"Product ID":pid,"Status":"TRACKING_REPAIRED","Inventory Tracking Verified":True}
+        report("Saving receipt")
         checkpoint("TRACKING_RECEIPT",r,receipt)
+        report("Completed")
         results.append(receipt)
     return pd.DataFrame(results)
 

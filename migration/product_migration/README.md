@@ -393,3 +393,6 @@ Unmatched categories use the existing `General > No Category` leaf, not `General
 
 ### v75 — 2026-12-17
 One Google authorization entry point and cached Sheets client; Drive mount may require separate Google consent. Fixed 96-hour read-only / six-hour live limits, manifest and hash recheck before write operations. Tracking pilot FIRST_FIVE, explicit SKU list or ALL, count confirmation and existing zero-stock checks; detail verification requires boolean has_inventory. Grouped field discrepancy counts and identity conflict report. v74.1 regression passed and owner read-only rehearsal confirmed 10,861 missing eligible, 137 tracking repair candidates, empty grouped supplier/brand gaps. No live writes authorized or performed.
+
+### v76 — 2026-12-18
+Tracking ALL capped at 25 by default, dropdown mode, flushed per-stage progress and ETA, confirmation and journal initialization visibility, periodic source guard, disarm write switches on interruption. Main product batch now reports image lookup/write/result stages and periodically revalidates source. Existing 45-second request timeouts and no automatic tracking PUT retry retained. Reconcile live catalog and journal before resuming. Pilot five repaired; interrupted larger attempt had no new visible journal; exact cause unknown. No live writes performed by development.

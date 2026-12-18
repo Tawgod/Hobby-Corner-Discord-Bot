@@ -2243,6 +2243,8 @@ def execute_controlled_batch(
     repair_existing_product_ids: Optional[Iterable[str]] = None,
     max_writes: Optional[int] = None,
     checkpoint=None,
+    progress=None,
+    before_product=None,
 ) -> pd.DataFrame:
     """
     Execute the configured test batch and return one result row per item.
@@ -2260,7 +2262,11 @@ def execute_controlled_batch(
 
     results = []
     for idx, payload in enumerate(payloads):
+        if before_product is not None:
+            before_product()
         row = preview.iloc[idx]
+        if progress is not None:
+            progress(idx+1,len(payloads),str(row.get("SKU","")),"Finding image")
         picture_name = row.get("Picture Source", "")
         picture_path = find_picture_path(picture_name, image_search_roots)
         payload_for_write = dict(payload)
@@ -2269,6 +2275,8 @@ def execute_controlled_batch(
             flags.append("Missing Picture")
         if flags:
             payload_for_write["_migration_flags"] = flags
+        if progress is not None:
+            progress(idx+1,len(payloads),str(row.get('SKU','')),'Writing product intent')
         if checkpoint is not None:
             checkpoint('PRODUCT_INTENT', row)
         write_result = execute_controlled_product_write(
@@ -2299,6 +2307,8 @@ def execute_controlled_batch(
         if checkpoint is not None:
             checkpoint('PRODUCT_RECEIPT', row, write_result)
         results.append(write_result)
+        if progress is not None:
+            progress(idx+1,len(payloads),str(row.get('SKU','')),str(write_result.get('Status','Completed')))
 
     return pd.DataFrame(results)
 

@@ -12,16 +12,34 @@ def require_live_source(config, validator):
         raise RuntimeError("Source changed or setup incomplete; rerun setup before writes.")
     return manifest
 
-def select_tracking_skus(preview, explicit, mode):
+def select_tracking_skus(preview, explicit, mode, limit=None):
+    mode = str(mode).strip().upper()
+    if limit is not None and (type(limit) is not int or limit <= 0):
+        raise ValueError("Batch limit must be a positive integer.")
     eligible = preview.loc[preview["Status"].eq("REPAIR_ELIGIBLE") & preview["Migration ID Match"].eq(True),"SKU"].tolist()
     if len(eligible)!=len(set(eligible)):
         raise ValueError("Duplicate repair SKUs; reconcile first.")
     if mode=="FIRST_FIVE":
         return eligible[:5]
     if mode=="ALL":
-        return eligible
+        return eligible if limit is None else eligible[:limit]
     if mode=="EXPLICIT":
         if not explicit or len(explicit)!=len(set(explicit)) or not set(explicit).issubset(eligible):
             raise ValueError("Provide unique eligible explicit SKUs.")
+        if limit is not None and len(explicit)>limit:
+            raise ValueError("Explicit selection exceeds batch limit.")
         return list(explicit)
     raise ValueError("Invalid tracking selection mode.")
+
+
+def periodic_source_guard(config, validator, interval=60):
+    """Revalidate source periodically, and before first item; no replay."""
+    import time
+    last = None
+    def check():
+        nonlocal last
+        now = time.monotonic()
+        if last is None or now-last >= interval:
+            require_live_source(config, validator)
+            last = now
+    return check
