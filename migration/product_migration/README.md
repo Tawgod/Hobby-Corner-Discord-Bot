@@ -396,3 +396,7 @@ One Google authorization entry point and cached Sheets client; Drive mount may r
 
 ### v76 — 2026-12-18
 Tracking ALL capped at 25 by default, dropdown mode, flushed per-stage progress and ETA, confirmation and journal initialization visibility, periodic source guard, disarm write switches on interruption. Main product batch now reports image lookup/write/result stages and periodically revalidates source. Existing 45-second request timeouts and no automatic tracking PUT retry retained. Reconcile live catalog and journal before resuming. Pilot five repaired; interrupted larger attempt had no new visible journal; exact cause unknown. No live writes performed by development.
+
+### v77 (December 18, 2026): controlled 250-product creation rehearsal
+
+Configuration defaults to 250 and requires an exact 250-item preview plus explicit `CREATE 250 LIGHTSPEED PRODUCTS` confirmation. Each product retains intent-before-write and receipt journaling. On first uncertain or unverified product stop; re-read the entire live catalog and inspect unfinished journal records before any new write. On all-success, save a durable CSV result snapshot, write Sheets workspace in 100-row chunks, append history in 100-row chunks with per-chunk re-read deduplication by Run ID/SKU. No automatic replay and no RMS on-hand stock migration. **Live 250-product create remains untested**, unlike tracking repair. Failures during Sheets output may leave partial Sheets results while Drive journal/snapshot remain authoritative for recovery.

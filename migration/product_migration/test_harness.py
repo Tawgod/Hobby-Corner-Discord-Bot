@@ -2245,6 +2245,7 @@ def execute_controlled_batch(
     checkpoint=None,
     progress=None,
     before_product=None,
+    stop_on_unverified=False,
 ) -> pd.DataFrame:
     """
     Execute the configured test batch and return one result row per item.
@@ -2307,6 +2308,8 @@ def execute_controlled_batch(
         if checkpoint is not None:
             checkpoint('PRODUCT_RECEIPT', row, write_result)
         results.append(write_result)
+        if stop_on_unverified and (write_result.get('Status') not in ('CREATED','SKIPPED_EXISTING','REPAIRED_EXISTING') or write_result.get('Product Fields Verified') is not True):
+            raise RuntimeError(f'{row.get("SKU")}: unverified product result; stop and reconcile Lightspeed and checkpoint before resuming.')
         if progress is not None:
             progress(idx+1,len(payloads),str(row.get('SKU','')),str(write_result.get('Status','Completed')))
 
