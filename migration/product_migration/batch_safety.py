@@ -31,6 +31,7 @@ def journal_state(path):
 
 def snapshot_results(root,journal,frame):
     folder=Path(root)/"Migration Checkpoints"
+    folder.mkdir(parents=True,exist_ok=True)
     path=folder/(Path(journal).stem+"-results.csv")
     with path.open("x",encoding="utf-8-sig",newline="") as f:
         writer=csv.writer(f)
