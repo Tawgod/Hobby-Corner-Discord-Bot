@@ -225,3 +225,53 @@ def audit_reorders(root, plan, product_audit):
             continue
         pending.append({"preview": row, "product_id": product_audit["completed"][sku]["Product ID"]})
     return {"completed": done, "blocked": blocked, "pending": pending, "unavailable": unavailable}
+
+
+def historical_product_holds(root, *, store):
+    """Protect uncertain product writes from *all* earlier runs, not only this plan.
+
+    A replacement plan must never forget an unresolved intent when its old
+    approval window expires. The only way to remove a hold is an explicit,
+    separately audited reconciliation; deleting journals is never a remedy.
+    """
+    target = host(store)
+    held = {}
+    folder = Path(root) / "Migration Checkpoints"
+    if not folder.exists():
+        return held
+    for path in sorted(folder.glob("*.jsonl")):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        if not lines:
+            raise RuntimeError(f"Empty migration journal: {path.name}")
+        start = json.loads(lines[0])
+        if start.get("event") != "START":
+            raise RuntimeError(f"Invalid migration journal start: {path.name}")
+        if start.get("store") != target:
+            continue
+        context = {k: start.get(k) for k in ("store", "source_sha256", "run_id")}
+        intents, receipts = {}, {}
+        for line in lines[1:]:
+            item = json.loads(line)
+            event = item.get("event")
+            if event not in {"PRODUCT_INTENT", "PRODUCT_RECEIPT"}:
+                continue
+            if any(item.get(k) != v for k, v in context.items()):
+                raise RuntimeError(f"Product journal context mismatch: {path.name}")
+            sku = str(item.get("SKU", "")).strip().casefold()
+            if not sku:
+                raise RuntimeError(f"Blank product journal SKU: {path.name}")
+            if event == "PRODUCT_INTENT":
+                if sku in intents:
+                    raise RuntimeError(f"Duplicate product intent: {path.name}")
+                intents[sku] = item
+            else:
+                if sku not in intents or sku in receipts:
+                    raise RuntimeError(f"Orphan or duplicate product receipt: {path.name}")
+                receipts[sku] = item.get("receipt") or {}
+        for sku in intents:
+            receipt = receipts.get(sku)
+            if (receipt is None or receipt.get("Status") not in SUCCESS
+                    or receipt.get("Product Fields Verified") is not True
+                    or not receipt.get("Product ID")):
+                held[sku] = str(path)
+    return held
