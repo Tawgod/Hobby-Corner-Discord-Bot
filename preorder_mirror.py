@@ -15,18 +15,26 @@ Settings (bot service variables):
   HC_PREORDER_API_KEY         optional; defaults to the bot's SPECIAL_ORDERS_ADMIN_KEY
   HC_PREORDER_WATCH_CHANNELS  optional extra channel IDs for the message watch, comma separated
   HC_PREORDER_WATCH           "off" to stop the message watch only (default on)
+  HC_PREORDER_READ_POSTS      "off" to stop reading posts (default on): every 5 minutes the
+                              preorder posts of the last 14 days (title, SKU, price, who reacted)
+                              are sent so the GW page can build a campaign from them and pick
+                              up anyone who reacted before the mirror was running
 """
 import asyncio
 import os
 import re
 import time
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import httpx
 
 SKU_RE = re.compile(r"SKU:\s*([A-Za-z0-9_-]+)", re.IGNORECASE)
+PRICE_RE = re.compile(r"\$\s?(\d{1,6}(?:\.\d{2})?)\b")
+URL_RE = re.compile(r"^https://(ptb\.|canary\.)?discord(app)?\.com/channels/\d+/\d+/\d+$")
+READ_EVERY = 300
+READ_DAYS = 14
 # Plain-language preorder asks. Deliberately narrow: staff confirm every one.
 INTENT_RE = re.compile(
     r"\b(pre-?order|reserve|hold (?:one|two|\d+|a|me|it|them|for me)|"
@@ -72,6 +80,10 @@ class PreorderMirror:
         self.sent = 0
         self.failed = 0
         self.task = None
+        self.read_on = os.environ.get("HC_PREORDER_READ_POSTS", "on").strip().lower() != "off"
+        self.read_task = None
+        self.post_queue = deque(maxlen=500)
+        self.post_marks = {}  # message id -> signature last sent
 
     # ---- events -------------------------------------------------------
     async def _post_info(self, payload):
@@ -170,11 +182,77 @@ class PreorderMirror:
                     print(f"[preorder-mirror] delivery failed ({type(e).__name__}); {len(self.queue)} waiting")
                     await asyncio.sleep(30)
 
+    # ---- reading posts ------------------------------------------------
+    async def _read_posts(self):
+        await asyncio.sleep(20)
+        while True:
+            try:
+                since = datetime.now(timezone.utc) - timedelta(days=READ_DAYS)
+                for cid in self.reaction_channels:
+                    channel = self.bot.get_channel(int(cid))
+                    if channel is None:
+                        try:
+                            channel = await self.bot.fetch_channel(int(cid))
+                        except Exception:
+                            continue
+                    async for message in channel.history(limit=200, after=since, oldest_first=False):
+                        text = _post_text(message).replace("*", "").replace("_", "")
+                        sku = SKU_RE.search(text)
+                        if not sku:
+                            continue
+                        counts = tuple(sorted((str(r.emoji), r.count) for r in message.reactions))
+                        title = message.embeds[0].title if message.embeds and message.embeds[0].title else None
+                        signature = (counts, title, sku.group(1))
+                        if self.post_marks.get(message.id) == signature:
+                            continue
+                        reactors = {}
+                        for reaction in message.reactions:
+                            async for u in reaction.users(limit=500):
+                                if not u.bot and str(u.id) not in reactors:
+                                    reactors[str(u.id)] = {"id": str(u.id), "name": u.name}
+                        price = PRICE_RE.search(text)
+                        self.post_queue.append((message.id, signature, {
+                            "messageId": str(message.id),
+                            "channelId": str(message.channel.id),
+                            "title": str(title)[:200] if title else None,
+                            "sku": sku.group(1)[:64],
+                            "price": price.group(1) if price else None,
+                            "messageUrl": message.jump_url if URL_RE.match(message.jump_url or "") else None,
+                            "postedAt": message.created_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+                            "reactors": list(reactors.values())[:500],
+                        }))
+                await self._send_posts()
+            except Exception as e:
+                print(f"[preorder-mirror] post read failed: {type(e).__name__}")
+            await asyncio.sleep(READ_EVERY)
+
+    async def _send_posts(self):
+        async with httpx.AsyncClient(timeout=15) as http:
+            while self.post_queue:
+                batch = [self.post_queue.popleft() for _ in range(min(3, len(self.post_queue)))]
+                try:
+                    r = await http.post(f"{self.url}/internal/hc/preorders/discord-posts",
+                                        headers={"x-hc-preorder-key": self.key}, json={"posts": [b[2] for b in batch]})
+                    if r.status_code != 200:
+                        raise RuntimeError(f"status {r.status_code}")
+                    states = {x.get("messageId"): x.get("state") for x in r.json().get("results", [])}
+                    for mid, signature, post in batch:
+                        if states.get(post["messageId"]) == "READ":
+                            self.post_marks[mid] = signature
+                    if len(self.post_marks) > 2000:
+                        self.post_marks.pop(next(iter(self.post_marks)))
+                except Exception as e:
+                    print(f"[preorder-mirror] posts not sent ({type(e).__name__}); will read again")
+                    self.post_queue.clear()
+                    return
+
     async def on_ready(self):
+        if self.read_on and (self.read_task is None or self.read_task.done()):
+            self.read_task = asyncio.create_task(self._read_posts())
         if self.task is None or self.task.done():
             self.task = asyncio.create_task(self._deliver())
             print(f"[preorder-mirror] ON: reactions in {len(self.reaction_channels)} channel(s), "
-                  f"message watch {'on' if self.watch_on else 'off'}")
+                  f"message watch {'on' if self.watch_on else 'off'}, post reading {'on' if self.read_on else 'off'}")
 
 
 def setup(bot, channel_map):
