@@ -88,7 +88,7 @@ class ResumableImportTests(unittest.TestCase):
         # Restore the immutable fixture before testing the store mismatch.
         path.write_text(original)
         with self.assertRaisesRegex(RuntimeError, "mismatch"):
-            ri.load_plan(path, store="https://wrong.example", source_hash=self.source,
+            ri.load_plan(path, store="wrong.retail.lightspeed.app", source_hash=self.source,
                          now=self.approved + timedelta(hours=1))
 
     def test_expired_plan_rejected(self):
