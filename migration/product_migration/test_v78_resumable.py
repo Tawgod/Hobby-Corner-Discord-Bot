@@ -137,6 +137,29 @@ class ResumableImportTests(unittest.TestCase):
         self.assertIn("ENABLE_RESUMABLE_REORDER = False", configuration)
         self.assertIn("PREPARE_FULL_IMPORT_PREVIEW = False", configuration)
 
+    def test_previous_plan_uncertain_intent_survives_new_plan(self):
+        old = self.load(self.make_plan())
+        self.journal(old, [("PRODUCT_INTENT", "B", None)])
+        # A new plan with a different Run ID must still hold the old uncertain SKU.
+        self.preview["Run ID"] = "TEST-PLAN-NEXT"
+        newer = self.load(self.make_plan())
+        self.assertEqual(len(ri.audit_sessions(self.root, newer)["pending"]), 3)
+        holds = ri.historical_product_holds(self.root, store=self.store)
+        self.assertIn("b", holds)
+        self.assertNotIn("a", holds)
+
+    def test_historical_held_error_receipt(self):
+        old = self.load(self.make_plan())
+        self.journal(old, [
+            ("PRODUCT_INTENT", "A", None),
+            ("PRODUCT_RECEIPT", "A", {"Status": "ERROR", "Product Fields Verified": False}),
+            ("PRODUCT_INTENT", "B", None),
+            ("PRODUCT_RECEIPT", "B", {"Status": "CREATED", "Product Fields Verified": True, "Product ID": "uuid-b"}),
+        ])
+        holds = ri.historical_product_holds(self.root, store=self.store)
+        self.assertIn("a", holds)
+        self.assertNotIn("b", holds)
+
     def test_locked_source_hash(self):
         plan = self.load(self.make_plan())
         config = {"RMS_DRIVE_FILE": "dummy", "source_hash": self.source}
