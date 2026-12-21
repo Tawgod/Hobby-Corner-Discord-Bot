@@ -1,0 +1,111 @@
+import json
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pandas as pd
+
+import resumable_import as ri
+
+
+class ResumableImportTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = self.temp.name
+        self.store = "https://example.retail.lightspeed.app"
+        self.source = "f" * 64
+        self.approved = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+        self.preview = pd.DataFrame([
+            {"Run ID": "TEST-PLAN-X", "SKU": "A", "RMS Item ID": "1", "Name": "Product A"},
+            {"Run ID": "TEST-PLAN-X", "SKU": "B", "RMS Item ID": "2", "Name": "Product B"},
+            {"Run ID": "TEST-PLAN-X", "SKU": "C", "RMS Item ID": "3", "Name": "Product C"},
+        ])
+        self.payloads = [{"name": f"Product {letter}"} for letter in "ABC"]
+        self.manifest = {"csv_sha256": self.source, "generated_at_utc": self.approved.isoformat()}
+
+    def make_plan(self):
+        return ri.create_plan(self.root, store=self.store, source_hash=self.source,
+                              preview=self.preview, payloads=self.payloads,
+                              manifest=self.manifest, approved_at=self.approved)
+
+    def load(self, path):
+        return ri.load_plan(path, store=self.store, source_hash=self.source,
+                            now=self.approved + timedelta(hours=8))
+
+    def journal(self, plan, events):
+        folder = Path(self.root) / "Migration Checkpoints"
+        context = {k: plan[k] for k in ("store", "source_sha256", "run_id")}
+        path = folder / f"session-{len(list(folder.glob('session-*.jsonl')))}.jsonl"
+        records = [{"event": "START", **context}]
+        records += [{"event": event, "SKU": sku, **context, **({"receipt": receipt} if receipt is not None else {})}
+                    for event, sku, receipt in events]
+        path.write_text("\n".join(json.dumps(x) for x in records) + "\n")
+        return path
+
+    def test_create_load_and_resume_after_six_hours(self):
+        plan = self.load(self.make_plan())
+        self.assertEqual(len(ri.select_chunk(ri.audit_sessions(self.root, plan), 2)), 2)
+        self.assertEqual(len(ri.find_plans(self.root, store=self.store, source_hash=self.source)), 1)
+        self.assertRaises(ValueError, ri.select_chunk, ri.audit_sessions(self.root, plan), 1001)
+
+    def test_resume_skips_verified_but_blocks_uncertain(self):
+        plan = self.load(self.make_plan())
+        self.journal(plan, [
+            ("PRODUCT_INTENT", "A", None),
+            ("PRODUCT_RECEIPT", "A", {"Status": "CREATED", "Product Fields Verified": True, "Product ID": "uuid-a"}),
+            ("PRODUCT_INTENT", "B", None),
+        ])
+        audit = ri.audit_sessions(self.root, plan)
+        self.assertEqual(list(audit["completed"]), ["a"])
+        self.assertEqual(audit["blocked"], {"b": "INTENT_WITHOUT_RECEIPT"})
+        self.assertEqual([x["preview"]["SKU"] for x in audit["pending"]], ["C"])
+
+    def test_unverified_receipt_not_replayed(self):
+        plan = self.load(self.make_plan())
+        self.journal(plan, [
+            ("PRODUCT_INTENT", "A", None),
+            ("PRODUCT_RECEIPT", "A", {"Status": "ERROR", "Product Fields Verified": False}),
+        ])
+        self.assertEqual(ri.audit_sessions(self.root, plan)["blocked"]["a"], "UNVERIFIED_RECEIPT")
+
+    def test_duplicate_intent_across_sessions_stops(self):
+        plan = self.load(self.make_plan())
+        self.journal(plan, [("PRODUCT_INTENT", "A", None)])
+        self.journal(plan, [("PRODUCT_INTENT", "A", None)])
+        with self.assertRaisesRegex(RuntimeError, "Repeated attempted"):
+            ri.audit_sessions(self.root, plan)
+
+    def test_plan_tamper_and_wrong_store_rejected(self):
+        path = self.make_plan()
+        record = json.loads(path.read_text())
+        record["rows"][0]["preview"]["SKU"] = "CHANGED"
+        path.write_text(json.dumps(record))
+        with self.assertRaisesRegex(RuntimeError, "changed"):
+            self.load(path)
+        other = self.make_plan()
+        with self.assertRaisesRegex(RuntimeError, "mismatch"):
+            ri.load_plan(other, store="https://wrong.example", source_hash=self.source,
+                         now=self.approved + timedelta(hours=1))
+
+    def test_expired_plan_rejected(self):
+        path = self.make_plan()
+        with self.assertRaisesRegex(RuntimeError, "expired"):
+            ri.load_plan(path, store=self.store, source_hash=self.source,
+                         now=self.approved + timedelta(hours=37))
+
+    def test_locked_source_hash(self):
+        plan = self.load(self.make_plan())
+        config = {"RMS_DRIVE_FILE": "dummy", "source_hash": self.source}
+        def validator(path, *, max_age_hours, require_manifest):
+            self.assertIsNone(max_age_hours)
+            self.assertTrue(require_manifest)
+            return {"csv_sha256": self.source}
+        self.assertEqual(ri.verify_locked_source(config, validator, plan)["csv_sha256"], self.source)
+        with self.assertRaisesRegex(RuntimeError, "changed"):
+            ri.verify_locked_source(config, lambda *a, **k: {"csv_sha256": "bad"}, plan)
+
+
+if __name__ == "__main__":
+    unittest.main()
