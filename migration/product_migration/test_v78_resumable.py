@@ -126,6 +126,17 @@ class ResumableImportTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "without verified product"):
             ri.audit_reorders(self.root, plan, ri.audit_sessions(self.root, plan))
 
+    def test_resumable_notebook_cells_compile_and_default_off(self):
+        notebook = json.loads((Path(__file__).parent / "hobby_corner_product_migration.ipynb").read_text(encoding="utf-8"))
+        codes = {c.get("metadata", {}).get("id"): "".join(c.get("source", [])) for c in notebook["cells"]}
+        for cell_id in ("resumable-import-v78", "resumable-reorder-v78"):
+            self.assertIn(cell_id, codes)
+            compile(codes[cell_id], f"{cell_id}.py", "exec")
+        configuration = "".join(notebook["cells"][1]["source"])
+        self.assertIn("ENABLE_RESUMABLE_IMPORT = False", configuration)
+        self.assertIn("ENABLE_RESUMABLE_REORDER = False", configuration)
+        self.assertIn("PREPARE_FULL_IMPORT_PREVIEW = False", configuration)
+
     def test_locked_source_hash(self):
         plan = self.load(self.make_plan())
         config = {"RMS_DRIVE_FILE": "dummy", "source_hash": self.source}
