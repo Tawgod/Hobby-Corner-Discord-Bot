@@ -79,14 +79,16 @@ class ResumableImportTests(unittest.TestCase):
 
     def test_plan_tamper_and_wrong_store_rejected(self):
         path = self.make_plan()
-        record = json.loads(path.read_text())
+        original = path.read_text()
+        record = json.loads(original)
         record["rows"][0]["preview"]["SKU"] = "CHANGED"
         path.write_text(json.dumps(record))
         with self.assertRaisesRegex(RuntimeError, "changed"):
             self.load(path)
-        other = self.make_plan()
+        # Restore the immutable fixture before testing the store mismatch.
+        path.write_text(original)
         with self.assertRaisesRegex(RuntimeError, "mismatch"):
-            ri.load_plan(other, store="https://wrong.example", source_hash=self.source,
+            ri.load_plan(path, store="https://wrong.example", source_hash=self.source,
                          now=self.approved + timedelta(hours=1))
 
     def test_expired_plan_rejected(self):
