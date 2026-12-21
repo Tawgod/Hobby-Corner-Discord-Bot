@@ -97,6 +97,35 @@ class ResumableImportTests(unittest.TestCase):
             ri.load_plan(path, store=self.store, source_hash=self.source,
                          now=self.approved + timedelta(hours=37))
 
+    def test_resumable_reorder_tracks_verified_and_uncertain(self):
+        self.preview["Reorder Point Proposed"] = [1, 2, 3]
+        self.preview["Restock Level Proposed"] = [5, 6, 7]
+        plan = self.load(self.make_plan())
+        self.journal(plan, [
+            ("PRODUCT_INTENT", "A", None),
+            ("PRODUCT_RECEIPT", "A", {"Status": "CREATED", "Product Fields Verified": True, "Product ID": "uuid-a"}),
+            ("PRODUCT_INTENT", "B", None),
+            ("PRODUCT_RECEIPT", "B", {"Status": "CREATED", "Product Fields Verified": True, "Product ID": "uuid-b"}),
+        ])
+        products = ri.audit_sessions(self.root, plan)
+        initial = ri.audit_reorders(self.root, plan, products)
+        self.assertEqual([x["preview"]["SKU"] for x in initial["pending"]], ["A", "B"])
+        self.journal(plan, [
+            ("REORDER_INTENT", "A", None),
+            ("REORDER_RECEIPT", "A", {"Status": "VERIFIED", "Verified": True, "Inventory Unchanged": True, "Product ID": "uuid-a"}),
+            ("REORDER_INTENT", "B", None),
+        ])
+        state = ri.audit_reorders(self.root, plan, products)
+        self.assertEqual(list(state["completed"]), ["a"])
+        self.assertEqual(state["blocked"], {"b": "REORDER_INTENT_WITHOUT_RECEIPT"})
+        self.assertEqual(state["pending"], [])
+
+    def test_reorder_rejects_unverified_product(self):
+        plan = self.load(self.make_plan())
+        self.journal(plan, [("REORDER_INTENT", "A", None)])
+        with self.assertRaisesRegex(RuntimeError, "without verified product"):
+            ri.audit_reorders(self.root, plan, ri.audit_sessions(self.root, plan))
+
     def test_locked_source_hash(self):
         plan = self.load(self.make_plan())
         config = {"RMS_DRIVE_FILE": "dummy", "source_hash": self.source}
