@@ -28,7 +28,10 @@ class Checkpoint:
               "SKU":text(row.get("SKU")),"RMS Item ID":text(row.get("RMS Item ID"))}
         if receipt is not None:
             # No credentials, request URLs, or raw exception/provider bodies.
-            data["receipt"]={k:receipt.get(k) for k in ("SKU","Product ID","Status","Product Fields Verified","Inventory Tracking Verified","Opening Inventory")}
+            fields = ("SKU","Product ID","Status","Product Fields Verified","Inventory Tracking Verified","Opening Inventory")
+            if event == "REORDER_RECEIPT":
+                fields = ("SKU","Product ID","Status","Verified","Inventory Unchanged","Reorder Point Proposed","Restock Level Proposed")
+            data["receipt"]={k:receipt.get(k) for k in fields}
         with self.path.open("a",encoding="utf8") as f:
             f.write(json.dumps(data,default=str)+"\n")
             f.flush()
