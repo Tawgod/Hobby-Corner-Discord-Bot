@@ -166,3 +166,62 @@ def verify_locked_source(config, validator, plan):
     if manifest["csv_sha256"] != plan["source_sha256"] or config.get("source_hash") != plan["source_sha256"]:
         raise RuntimeError("RMS source changed since approval. Stop; do not resume this plan.")
     return manifest
+
+
+def audit_reorders(root, plan, product_audit):
+    """Reorder intents are never retried blindly after a timeout or disconnect.
+
+    Only verified product receipts supply the authoritative Lightspeed Product ID.
+    Reorders without complete proposed values are reported as unavailable.
+    """
+    done, blocked = {}, {}
+    for path in sorted((Path(root) / "Migration Checkpoints").glob("*.jsonl")):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        if not lines:
+            continue
+        start = json.loads(lines[0])
+        if start.get("event") != "START" or start.get("run_id") != plan["run_id"]:
+            continue
+        if start.get("store") != plan["store"] or start.get("source_sha256") != plan["source_sha256"]:
+            raise RuntimeError(f"Reorder journal context conflict: {path.name}")
+        intents, receipts = {}, {}
+        for line in lines[1:]:
+            item = json.loads(line)
+            event = item.get("event")
+            if event not in {"REORDER_INTENT", "REORDER_RECEIPT"}:
+                continue
+            if any(item.get(k) != plan[k] for k in ("store", "source_sha256", "run_id")):
+                raise RuntimeError(f"Reorder journal context changed: {path.name}")
+            sku = str(item.get("SKU", "")).strip().casefold()
+            if not sku or (event == "REORDER_INTENT" and sku in intents) or (event == "REORDER_RECEIPT" and (sku not in intents or sku in receipts)):
+                raise RuntimeError(f"Malformed reorder journal: {path.name}")
+            if event == "REORDER_INTENT":
+                intents[sku] = item
+            else:
+                receipts[sku] = item.get("receipt") or {}
+        for sku in intents:
+            if sku in done or sku in blocked:
+                raise RuntimeError(f"Repeated reorder attempt across journals: {sku}")
+            receipt = receipts.get(sku)
+            product_receipt = product_audit["completed"].get(sku)
+            if not product_receipt:
+                raise RuntimeError(f"Reorder attempt without verified product receipt: {sku}")
+            if (receipt and receipt.get("Status") == "VERIFIED"
+                    and receipt.get("Verified") is True
+                    and receipt.get("Inventory Unchanged") is True
+                    and receipt.get("Product ID") == product_receipt.get("Product ID")):
+                done[sku] = receipt
+            else:
+                blocked[sku] = "REORDER_UNVERIFIED" if receipt else "REORDER_INTENT_WITHOUT_RECEIPT"
+    pending, unavailable = [], []
+    for entry in plan["rows"]:
+        sku = str(entry["preview"]["SKU"]).strip().casefold()
+        if sku not in product_audit["completed"] or sku in done or sku in blocked:
+            continue
+        row = entry["preview"]
+        rp, rl = row.get("Reorder Point Proposed"), row.get("Restock Level Proposed")
+        if rp is None or rl is None or str(rp).strip() == "" or str(rl).strip() == "":
+            unavailable.append(row["SKU"])
+            continue
+        pending.append({"preview": row, "product_id": product_audit["completed"][sku]["Product ID"]})
+    return {"completed": done, "blocked": blocked, "pending": pending, "unavailable": unavailable}
