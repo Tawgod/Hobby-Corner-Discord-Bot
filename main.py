@@ -2220,6 +2220,14 @@ async def on_message(message):
 # ==========================================
 # 6. RUN THE BOT
 # ==========================================
+# Preorder mirror for Hobby Corner Tools: off unless HC_PREORDER_MIRROR=on.
+# Runs beside the reaction -> Sheets handlers above, which are unchanged.
+try:
+    import preorder_mirror
+    preorder_mirror.setup(bot, CHANNEL_MAP)
+except Exception as e:
+    print(f"[preorder-mirror] not loaded: {type(e).__name__}")
+
 bot_token = os.environ.get("DISCORD_TOKEN")
 if bot_token:
     bot.run(bot_token)
