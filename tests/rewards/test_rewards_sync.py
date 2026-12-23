@@ -81,6 +81,18 @@ with TestClient(R.app) as t:
     by = {c["id"]: c["customer_group_id"] for c in S["customers"]}
     p12 = next(p for p in S["promotions"].values() if p["name"] == "Hobby Corner Rewards 12%")
     ok(p12["status"] == "archived" and by[cust["big"]] == groups["Rewards 9%"], "removed tier: promotion archived, customer moved down")
+    # 6b) profiles combined in Customer Manager: the old one's sales count for the kept customer
+    old, older = str(uuid.uuid4()), str(uuid.uuid4())
+    S["customers"] += [{"id": old, "first_name": "Old", "last_name": "Profile", "customer_group_id": groups["Rewards 5%"]}, {"id": older, "first_name": "Older", "last_name": "Profile", "customer_group_id": ALL}]
+    S["sales"] += [{"customer_id": old, "total_price": 200}, {"customer_id": older, "total_price": 60}]
+    with psycopg.connect(os.environ["DATABASE_URL"]) as c:
+        c.execute("create table hc_customer_combines(state text, result jsonb, finished_at timestamptz default clock_timestamp())")
+        for a, k in ((older, old), (old, cust["mid"])): c.execute("insert into hc_customer_combines(state,result) values('DONE',jsonb_build_object('archivedId',%s::text,'keptId',%s::text))", (a, k))
+    asyncio.run(R.calculate_and_sync("manual", None))
+    by = {c["id"]: c["customer_group_id"] for c in S["customers"]}
+    kept = t.get("/admin/hc/customers/" + cust["mid"], headers=H).json()["customer"]
+    ok(kept["rollingSales"] == 260.0 and by[cust["mid"]] == groups["Rewards 7%"], "combined profiles: sales count for the kept customer")
+    ok(by[old] == ALL and not t.get("/admin/hc/customers/" + old, headers=H).json()["found"], "old profile leaves its rewards group and the lookup")
     # 7) filters and run-now
     f = t.get("/admin/hc/filters", headers=H).json()
     ok(f["connected"] and [x["name"] for x in f["tag"]] == ["Games Workshop New", "Gift Cards"], "filters list tags")

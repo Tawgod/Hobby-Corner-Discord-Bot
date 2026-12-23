@@ -426,10 +426,15 @@ async def _calculate_and_sync(trigger, by):
         async for c in ls.search("customers"):
             cid = c.get("id") or (c.get("customer") or {}).get("id")
             if cid: customers[cid] = c
+        with db() as conn, conn.cursor() as cur: combined = combined_profiles(cur)
+        # Only while the kept customer exists; otherwise the old profile stands on its own.
+        combined = {old: kept for old, kept in combined.items() if kept in customers}
+        old_profiles = {old: customers.pop(old) for old in combined if old in customers}
         current = {cid: Decimal("0") for cid in customers}
         async for sale in ls.search("sales", date_from=cutoff.date().isoformat(), date_to=started.date().isoformat(),
                                     state="closed", order_by="date", order_direction="asc"):
             cid = sale.get("customer_id") or (sale.get("customer") or {}).get("id")
+            cid = combined.get(cid, cid)
             if cid in current: current[cid] += sale_pretax(sale)
         with db() as conn, conn.cursor() as cur:
             cur.execute("""select customer_id,coalesce(sum(pretax_amount),0) from rewards_legacy_transactions
@@ -467,6 +472,9 @@ async def _calculate_and_sync(trigger, by):
                     if want: adds.setdefault(want, []).append(cid)
                     summary["groupMoves"] += 1
             notes[cid] = note
+        for old, c in old_profiles.items():
+            cur_group = c.get("customer", c).get("customer_group_id")
+            if cur_group in rewards_ids and allowed(combined[old]): removes.setdefault(cur_group, []).append(old)
         if write:
             for g, ids in removes.items(): await ls.remove_from_group(g, ids)
             for g, ids in adds.items(): await ls.add_to_group(g, ids)
@@ -586,6 +594,21 @@ class HcRunBody(BaseModel):
     by: str | None = None
 
 FILTER_CACHE = {"at": None, "data": None}
+
+def combined_profiles(cur):
+    """Old profile -> kept customer, for profiles combined in Customer Manager (its table, same database).
+    The old profile keeps its finished sales in Lightspeed; they count for the kept customer."""
+    cur.execute("select to_regclass('hc_customer_combines')")
+    if cur.fetchone()[0] is None: return {}
+    cur.execute("""select result->>'archivedId', result->>'keptId' from hc_customer_combines
+                   where state='DONE' and result->>'archivedId' is not null order by finished_at""")
+    direct = {r[0]: r[1] for r in cur.fetchall()}
+    out = {}
+    for old in direct:
+        kept, seen = direct[old], {old}
+        while kept in direct and kept not in seen: seen.add(kept); kept = direct[kept]
+        if kept not in seen: out[old] = kept
+    return out
 
 def snapshot_row(r, s=None):
     keys = ["customerId","name","rollingSales","legacySales","lightspeedSales","calculatedTier","effectiveTier","salesToNextTier","nextTierThreshold","status","calculatedAt","email","phone","groupNote"]
