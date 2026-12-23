@@ -2228,6 +2228,13 @@ try:
 except Exception as e:
     print(f"[preorder-mirror] not loaded: {type(e).__name__}")
 
+# Staff notifications chosen in Administration (timeclock); see the module.
+try:
+    import staff_notifications
+    staff_notifications.setup(bot)
+except Exception as e:
+    print(f"[staff-notifications] not loaded: {type(e).__name__}")
+
 bot_token = os.environ.get("DISCORD_TOKEN")
 if bot_token:
     bot.run(bot_token)
