@@ -673,6 +673,45 @@ def hc_customer(customer_id:str,x_admin_key:str|None=Header(default=None)):
     if not r: return {"found": False, "exception": snapshot_row((customer_id,)+(None,)*13, s or (False,None,None,None,None,None))["exception"], "tiers": cfg["tiers"]}
     return {"found": True, "customer": snapshot_row(r, s or (False,None,None,None,None,None)), "tiers": cfg["tiers"]}
 
+PURCHASES_SHOWN = 80
+
+@app.get("/admin/hc/customers/{customer_id}/purchases")
+async def hc_purchases(customer_id:str,x_admin_key:str|None=Header(default=None)):
+    """Purchases that count toward the tier right now, soonest to expire first. Same rules as the
+    nightly run: closed Lightspeed sales and RMS history inside the look-back, old profiles included."""
+    admin(x_admin_key)
+    if not UUID.fullmatch(customer_id): raise HTTPException(400, "Bad customer")
+    now = datetime.now(timezone.utc); tz = ZoneInfo(STORE_TZ)
+    with db() as conn, conn.cursor() as cur:
+        cfg = load_config(cur); conn.commit()
+        cutoff = now - timedelta(days=cfg["lookbackDays"])
+        cur.execute("""select sale_date,pretax_amount,source_ref from rewards_legacy_transactions
+                       where customer_id=%s and sale_date >= %s and sale_date <= %s""", (customer_id, cutoff, now))
+        rows = [(r[0], Decimal(r[1]), (r[2] or "").split(":")[-1] or None, "rms", False) for r in cur.fetchall()]
+        old = [o for o, kept in combined_profiles(cur).items() if kept == customer_id]
+    connected, complete = bool(DOMAIN_PREFIX and TOKEN), True
+    if connected:
+        ls = Lightspeed()
+        async def sales(cid):
+            return [x async for x in ls.search("sales", customer_id=cid, date_from=cutoff.date().isoformat(), state="closed", order_by="date", order_direction="asc")
+                    if (x.get("customer_id") or (x.get("customer") or {}).get("id")) == cid]
+        found = await asyncio.gather(sales(customer_id), *(sales(o) for o in old), return_exceptions=True)
+        if isinstance(found[0], BaseException): raise HTTPException(502, "Lightspeed sales unavailable")
+        for i, part in enumerate(found):
+            if isinstance(part, BaseException): complete = False; continue
+            for x in part:
+                try: at = datetime.fromisoformat(str(x.get("sale_date") or x.get("created_at")).replace("Z", "+00:00"))
+                except ValueError: complete = False; continue
+                if at.tzinfo is None: at = at.replace(tzinfo=timezone.utc)
+                rows.append((at, sale_pretax(x), str(x.get("invoice_number") or "")[:40] or None, "lightspeed", i > 0))
+    rows = sorted((r for r in rows if money(r[1]) != 0), key=lambda r: r[0])
+    def view(r):
+        day = r[0].astimezone(tz).date()
+        return {"date": day.isoformat(), "expires": (day + timedelta(days=cfg["lookbackDays"])).isoformat(),
+                "amount": float(money(r[1])), "invoice": r[2], "source": r[3], "oldProfile": r[4]}
+    return {"purchases": [view(r) for r in rows[:PURCHASES_SHOWN]], "count": len(rows), "total": float(money(sum((r[1] for r in rows), Decimal("0")))),
+            "lookbackDays": cfg["lookbackDays"], "connected": connected, "complete": complete}
+
 @app.put("/admin/hc/customers/{customer_id}/exception")
 def hc_exception(customer_id:str,body:HcExceptionBody,x_admin_key:str|None=Header(default=None)):
     admin(x_admin_key)
