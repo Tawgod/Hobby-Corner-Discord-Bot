@@ -17,6 +17,7 @@ class H(BaseHTTPRequestHandler):
         if p.endswith("/search"):
             t = q["type"][0]; off = int(q.get("offset", ["0"])[0])
             data = S["customers"] if t == "customers" else S["sales"]
+            if "customer_id" in q: data = [x for x in data if x.get("customer_id") == q["customer_id"][0]]
             return self.send(200, {"data": data[off:off+1000]})
         if p.endswith("/workflows/custom_fields") and m == "GET": return self.send(200, {"data": [{"name": n} for n in S["fields"]]})
         if p.endswith("/workflows/custom_fields") and m == "POST": S["fields"].append(b["name"]); return self.send(200, {"data": b})

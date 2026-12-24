@@ -93,6 +93,23 @@ with TestClient(R.app) as t:
     kept = t.get("/admin/hc/customers/" + cust["mid"], headers=H).json()["customer"]
     ok(kept["rollingSales"] == 260.0 and by[cust["mid"]] == groups["Rewards 7%"], "combined profiles: sales count for the kept customer")
     ok(by[old] == ALL and not t.get("/admin/hc/customers/" + old, headers=H).json()["found"], "old profile leaves its rewards group and the lookup")
+    # 6c) qualifying purchases: soonest to expire first, RMS history and the old profile included
+    from datetime import datetime, timedelta, timezone
+    ago = lambda d: (datetime.now(timezone.utc) - timedelta(days=d)).replace(hour=18, minute=0).isoformat()
+    day = lambda d: (datetime.now(timezone.utc) - timedelta(days=d)).date()
+    S["sales"][:] = [{"customer_id": cust["mid"], "total_price": 40, "sale_date": ago(10), "invoice_number": "1042"},
+                  {"customer_id": cust["mid"], "total_price": -15, "sale_date": ago(5), "invoice_number": "1050"},
+                  {"customer_id": cust["mid"], "total_price": 0, "sale_date": ago(4)},
+                  {"customer_id": old, "total_price": 200, "sale_date": ago(80), "invoice_number": "990"},
+                  {"customer_id": cust["big"], "total_price": 900, "sale_date": ago(3)}]
+    with psycopg.connect(os.environ["DATABASE_URL"]) as c:
+        for n, d in (("77", 60), ("12", 200)): c.execute("insert into rewards_legacy_transactions(customer_id,sale_date,pretax_amount,source_ref) values(%s,%s,25,%s)", (cust["mid"], ago(d), "RMS:5:" + n))
+    b = t.get(f"/admin/hc/customers/{cust['mid']}/purchases", headers=H).json()
+    ok([(x["invoice"], x["amount"], x["source"], x["oldProfile"]) for x in b["purchases"]] == [("990", 200.0, "lightspeed", True), ("77", 25.0, "rms", False), ("1042", 40.0, "lightspeed", False), ("1050", -15.0, "lightspeed", False)], "purchases: soonest to expire first, nothing outside the look-back")
+    ok(b["purchases"][0]["date"] == day(80).isoformat() and b["purchases"][0]["expires"] == (day(80) + timedelta(days=91)).isoformat(), "expiry is the purchase date plus the look-back")
+    asyncio.run(R.calculate_and_sync("manual", None))
+    ok(b["total"] == 250.0 == t.get("/admin/hc/customers/" + cust["mid"], headers=H).json()["customer"]["rollingSales"] and b["complete"], "purchases add up to what the run counts")
+    ok(t.get(f"/admin/hc/customers/{cust['mid']}/purchases").status_code == 401, "purchases need the admin key")
     # 7) filters and run-now
     f = t.get("/admin/hc/filters", headers=H).json()
     ok(f["connected"] and [x["name"] for x in f["tag"]] == ["Games Workshop New", "Gift Cards"], "filters list tags")
