@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 import pandas as pd
-from full_import_preflight import review
+from full_import_preflight import review, post_cutoff_exceptions
 
 
 class FirstImportPreflightTests(unittest.TestCase):
@@ -58,6 +58,34 @@ class FirstImportPreflightTests(unittest.TestCase):
             expected_source="hash", source_hash="hash",
             approved_source_manifest={"csv_sha256":"hash"},source_records=source)
         self.assertTrue(all(x["Result"]=="PASS" for x in statuses))
+
+    def test_cutoff_exception_isolated_without_approving_it(self):
+        source = pd.DataFrame({
+            "RMS_SKU": ["A", "B"],
+            "RMS_ItemID": ["r1", "r2"],
+            "DateCreated": ["2026-12-24T09:30:00", "2026-12-27T10:15:00"],
+        })
+        excluded = post_cutoff_exceptions(source, ["A", "B"])
+        self.assertEqual(excluded["RMS_SKU"].tolist(), ["B"])
+        safe_preview = self.preview.loc[self.preview["SKU"].eq("A")].copy()
+        statuses = review(safe_preview, [{}], self.verify,
+            {"pending":[{"preview":{"SKU":"A"}}], "blocked":{}},
+            expected_source="hash",source_hash="hash",
+            approved_source_manifest={"csv_sha256":"hash"},source_records=source)
+        self.assertTrue(all(x["Result"]=="PASS" for x in statuses), statuses)
+        unsafe = review(self.preview, [{},{}], self.verify,
+            {"pending":self.entries,"blocked":{}},
+            expected_source="hash",source_hash="hash",
+            approved_source_manifest={"csv_sha256":"hash"},source_records=source)
+        self.assertIn("Post-cutoff exclusions", [x["Check"] for x in unsafe if x["Result"]=="BLOCK"])
+
+    def test_cutoff_exception_rejects_bad_source_dates(self):
+        source = pd.DataFrame({
+            "RMS_SKU": ["A"], "RMS_ItemID": ["r1"],
+            "DateCreated": ["not-a-date"],
+        })
+        with self.assertRaises(RuntimeError):
+            post_cutoff_exceptions(source, ["A"])
 
     def test_notebook_preflight_compiles_and_before_live_cell(self):
         p=Path(__file__).with_name("hobby_corner_product_migration.ipynb")
