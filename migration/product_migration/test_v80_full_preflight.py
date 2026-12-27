@@ -23,6 +23,15 @@ class FirstImportPreflightTests(unittest.TestCase):
     def test_clean_read_only_candidate_is_ready(self):
         self.assertTrue(all(x["Result"]=="PASS" for x in self.report()))
 
+    def test_sample_cannot_pass_full_import_coverage(self):
+        expanded=pd.concat([self.verify,pd.DataFrame([{"SKU":"C","Verification":"MISSING_NEW"}])],ignore_index=True)
+        statuses=review(self.preview,[{},{}],expanded,
+            {"pending":self.entries,"blocked":{}},
+            expected_source="hash",source_hash="hash",
+            approved_source_manifest={"csv_sha256":"hash"})
+        self.assertEqual([x["Check"] for x in statuses if x["Result"]=="BLOCK"],
+                         ["Full eligible product coverage"])
+
     def test_missing_supplier_and_nonzero_stock_stop(self):
         copy=self.preview.copy()
         copy.loc[0,"Supplier UUID"]=""
