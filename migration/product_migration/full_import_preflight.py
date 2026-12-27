@@ -67,9 +67,19 @@ def review(preview, payloads, verification, product_audit, *, expected_source, s
     # A genuinely ineligible/held subset should be explicitly reported instead
     # of silently treating it as a complete plan.
     selected_keys = set(map(str, keys))
+    if source_records is not None:
+        excluded = post_cutoff_exceptions(source_records, allowed)
+        excluded_keys = set(excluded["RMS_SKU"].astype(str).str.strip())
+        if excluded_keys & selected_keys:
+            add("Post-cutoff exclusions", False,
+                "Post-cutoff RMS products remain in the import preview; re-run full setup.")
+        else:
+            add("Post-cutoff exclusions", True,
+                f"{len(excluded_keys)} post-cutoff RMS creations held for manual Lightspeed entry.")
+        allowed -= excluded_keys
     missing_from_preview = allowed - selected_keys
     add("Full eligible product coverage", not missing_from_preview and bool(allowed)
-        and len(selected_keys) == len(allowed),
+        and selected_keys == allowed and len(selected_keys) == len(allowed),
         f"{len(selected_keys)} preview SKUs / {len(allowed)} live eligible; "
         f"{len(missing_from_preview)} eligible SKUs omitted from preview. "
         "Re-run full setup, or review why omitted products cannot be safely migrated.")
