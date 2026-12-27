@@ -34,6 +34,22 @@ class FirstImportPreflightTests(unittest.TestCase):
         results=self.report(audit={"pending":self.entries,"blocked":{"b":"uncertain product write"}})
         self.assertEqual([x["Check"] for x in results if x["Result"]=="BLOCK"],["No attempted SKU in pending work"])
 
+    def test_december_25_cutoff_protects_new_rms_products(self):
+        source = pd.DataFrame({
+            "RMS_ItemID": ["r1", "r2"],
+            "DateCreated": ["2026-12-24T09:30:00", "2026-12-26T10:15:00"],
+        })
+        base = self.preview.copy()
+        statuses = review(base, [{}, {}], self.verify, {"pending":self.entries,"blocked":{}},
+            expected_source="hash", source_hash="hash",
+            approved_source_manifest={"csv_sha256":"hash"},source_records=source)
+        self.assertEqual([x["Check"] for x in statuses if x["Result"]=="BLOCK"],["Post-cutoff creation guard"])
+        source.loc[1,"DateCreated"]="2026-12-25T15:00:00"
+        statuses = review(base, [{}, {}], self.verify, {"pending":self.entries,"blocked":{}},
+            expected_source="hash", source_hash="hash",
+            approved_source_manifest={"csv_sha256":"hash"},source_records=source)
+        self.assertTrue(all(x["Result"]=="PASS" for x in statuses))
+
     def test_notebook_preflight_compiles_and_before_live_cell(self):
         p=Path(__file__).with_name("hobby_corner_product_migration.ipynb")
         cells=json.loads(p.read_text(encoding="utf8"))["cells"]
