@@ -1,0 +1,49 @@
+import json
+import unittest
+from pathlib import Path
+
+import pandas as pd
+from full_import_preflight import review
+
+
+class FirstImportPreflightTests(unittest.TestCase):
+    def setUp(self):
+        self.preview = pd.DataFrame([
+            {"SKU":"A","RMS Item ID":"r1","Category UUID":"cat1","Supplier UUID":"sup1","Opening Inventory":0,"Write Enabled":False},
+            {"SKU":"B","RMS Item ID":"r2","Category UUID":"cat2","Supplier UUID":"sup2","Opening Inventory":0,"Write Enabled":False},
+        ])
+        self.verify=pd.DataFrame([{"SKU":"A","Verification":"MISSING_NEW"},{"SKU":"B","Verification":"MISSING_RETRY"}])
+        self.entries=[{"preview":{"SKU":"A"}},{"preview":{"SKU":"B"}}]
+
+    def report(self, preview=None, audit=None):
+        return review(preview if preview is not None else self.preview, [{},{}], self.verify,
+            audit if audit is not None else {"pending":self.entries,"blocked":{}},
+            expected_source="hash",source_hash="hash",approved_source_manifest={"csv_sha256":"hash"})
+
+    def test_clean_read_only_candidate_is_ready(self):
+        self.assertTrue(all(x["Result"]=="PASS" for x in self.report()))
+
+    def test_missing_supplier_and_nonzero_stock_stop(self):
+        copy=self.preview.copy()
+        copy.loc[0,"Supplier UUID"]=""
+        copy.loc[1,"Opening Inventory"]=9
+        fails={r["Check"] for r in self.report(copy) if r["Result"]=="BLOCK"}
+        self.assertEqual(fails,{"Supplier destination","Opening inventory"})
+
+    def test_historical_uncertain_write_stops(self):
+        results=self.report(audit={"pending":self.entries,"blocked":{"b":"uncertain product write"}})
+        self.assertEqual([x["Check"] for x in results if x["Result"]=="BLOCK"],["No attempted SKU in pending work"])
+
+    def test_notebook_preflight_compiles_and_before_live_cell(self):
+        p=Path(__file__).with_name("hobby_corner_product_migration.ipynb")
+        cells=json.loads(p.read_text(encoding="utf8"))["cells"]
+        ids=[c.get("metadata",{}).get("id") for c in cells]
+        self.assertLess(ids.index("full-import-preflight-readonly"),ids.index("resumable-import-v78"))
+        source="".join(cells[ids.index("full-import-preflight-readonly")]["source"])
+        compile(source,"full-import-preflight-readonly.py","exec")
+        self.assertIn("historical_product_holds",source)
+        self.assertIn("require_live_source",source)
+
+
+if __name__=="__main__":
+    unittest.main()
