@@ -5,6 +5,34 @@ The notebook owns source manifest/availability checks via existing helpers.
 """
 from collections import Counter
 
+CUTOFF_DATE = "2026-12-25"
+
+
+def post_cutoff_exceptions(source_records, eligible_skus):
+    """Identify new RMS products to hold for separate manual Lightspeed entry.
+
+    Fail closed when an eligible SKU is ambiguous or an existing date malformed.
+    Uses immutable source data only; returns an auditable table, never writes.
+    """
+    import pandas as pd
+    required = {"RMS_SKU", "RMS_ItemID", "DateCreated"}
+    if not required.issubset(source_records.columns):
+        raise RuntimeError("Cannot check product cutoff: missing " + ", ".join(sorted(required-set(source_records.columns))))
+    allowed = {str(x).strip().casefold() for x in eligible_skus}
+    rows = source_records.loc[source_records["RMS_SKU"].fillna("").astype(str).str.strip().str.casefold().isin(allowed),
+                              ["RMS_SKU", "RMS_ItemID", "DateCreated"]].copy()
+    sku_keys = rows["RMS_SKU"].fillna("").astype(str).str.strip().str.casefold()
+    if sku_keys.duplicated().any():
+        raise RuntimeError("Duplicate eligible source SKU during cutoff assessment.")
+    dates = rows["DateCreated"].fillna("").astype(str).str.strip().str.slice(0, 10)
+    invalid = dates.ne("") & ~dates.str.fullmatch(r"\d{4}-\d{2}-\d{2}")
+    if invalid.any():
+        raise RuntimeError("Invalid RMS DateCreated for eligible product; review source, do not override.")
+    held = rows.loc[dates.gt(CUTOFF_DATE)].copy()
+    held["Reason"] = "RMS_CREATED_AFTER_DECEMBER_25_CUTOFF"
+    return held.reset_index(drop=True)
+
+
 def review(preview, payloads, verification, product_audit, *, expected_source, source_hash,
            approved_source_manifest, catalogue_size=None, source_records=None):
     items = []
