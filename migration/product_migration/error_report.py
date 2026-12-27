@@ -98,6 +98,18 @@ def _write_tab(ws, headers, records):
     ws.update([headers] + data, "A1", value_input_option="RAW")
     ws.freeze(rows=1)
 
+def _read_rows_as_text(ws):
+    """Never numericise SKU/barcode cells (leading zeros are product identity)."""
+    matrix = ws.get_all_values()
+    if not matrix:
+        return []
+    columns = [str(h).strip() for h in matrix[0]]
+    if not columns or not all(columns) or len(columns) != len(set(columns)):
+        raise RuntimeError("Ambiguous error/history worksheet headers; no reporting rewrite.")
+    return [{h: (row[i] if i < len(row) else "") for i,h in enumerate(columns)}
+            for row in matrix[1:] if any(str(v).strip() for v in row)]
+
+
 def refresh_error_worksheet(book, plan):
     """Copy error payloads into hidden archive; publish an employee-friendly view.
 
@@ -107,12 +119,12 @@ def refresh_error_worksheet(book, plan):
     """
     import gspread
     try:
-        history = book.worksheet("Migration Run History").get_all_records()
+        history = _read_rows_as_text(book.worksheet("Migration Run History"))
     except gspread.WorksheetNotFound:
         raise RuntimeError("Migration Run History tab missing; refusing to invent error records.")
     try:
         details = book.worksheet(DETAIL_TAB)
-        prior = details.get_all_records()
+        prior = _read_rows_as_text(details)
     except gspread.WorksheetNotFound:
         details = book.add_worksheet(title=DETAIL_TAB, rows=1500, cols=45)
         prior = []
