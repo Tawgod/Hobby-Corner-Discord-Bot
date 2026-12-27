@@ -98,6 +98,20 @@ class FirstImportPreflightTests(unittest.TestCase):
                         setup.index("post_cutoff_exceptions(candidates, retry_skus)"))
         compile(setup,"migration-setup-bootstrap.py","exec")
 
+    def test_full_preflight_requires_last_successful_full_setup(self):
+        p=Path(__file__).with_name("hobby_corner_product_migration.ipynb")
+        cells=json.loads(p.read_text(encoding="utf8"))["cells"]
+        setup="".join(cells[5]["source"])
+        preflight="".join(next(c["source"] for c in cells if c.get("metadata",{}).get("id")=="full-import-preflight-readonly"))
+        live="".join(next(c["source"] for c in cells if c.get("metadata",{}).get("id")=="resumable-import-v78"))
+        self.assertIn("'SETUP_PREVIEW_MODE':SETUP_PREVIEW_MODE",setup)
+        self.assertIn("'SETUP_PREVIEW_SIZE':SETUP_PREVIEW_SIZE",setup)
+        self.assertIn("globals().get('SETUP_PREVIEW_MODE') != 'FULL'",preflight)
+        self.assertIn("globals().get('SETUP_PREVIEW_MODE') != 'FULL'",live)
+        self.assertIn("'SETUP_PREVIEW_MODE','SETUP_PREVIEW_SIZE'",setup)
+        compile(preflight,"read-only-preflight.py","exec")
+        compile(live,"resumable-live.py","exec")
+
     def test_notebook_preflight_compiles_and_before_live_cell(self):
         p=Path(__file__).with_name("hobby_corner_product_migration.ipynb")
         cells=json.loads(p.read_text(encoding="utf8"))["cells"]
