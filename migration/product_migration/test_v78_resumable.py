@@ -47,7 +47,7 @@ class ResumableImportTests(unittest.TestCase):
     def test_create_load_and_resume_after_six_hours(self):
         plan = self.load(self.make_plan())
         self.assertEqual(len(ri.select_chunk(ri.audit_sessions(self.root, plan), 2)), 2)
-        self.assertEqual(len(ri.find_plans(self.root, store=self.store, source_hash=self.source)), 1)
+        self.assertEqual(len(ri.find_plans(self.root, store=self.store, source_hash=self.source, now=self.approved + timedelta(hours=8))), 1)
         self.assertRaises(ValueError, ri.select_chunk, ri.audit_sessions(self.root, plan), 1001)
 
     def test_resume_skips_verified_but_blocks_uncertain(self):
