@@ -34,6 +34,17 @@ def review(preview, payloads, verification, product_audit, *, expected_source, s
     allowed = set(verification.loc[verification["Verification"].isin(["MISSING_NEW","MISSING_RETRY"]), "SKU"].astype(str)) if "Verification" in verification and "SKU" in verification else set()
     add("Live missing-product coverage", bool(clean) and set(map(str,keys)).issubset(allowed),
         f"{len(allowed)} eligible according to verified live catalogue")
+    # A full-import approval must never accidentally approve the old 250-item
+    # rehearsal when a Colab global was changed after a previous setup.
+    # A genuinely ineligible/held subset should be explicitly reported instead
+    # of silently treating it as a complete plan.
+    selected_keys = set(map(str, keys))
+    missing_from_preview = allowed - selected_keys
+    add("Full eligible product coverage", not missing_from_preview and bool(allowed)
+        and len(selected_keys) == len(allowed),
+        f"{len(selected_keys)} preview SKUs / {len(allowed)} live eligible; "
+        f"{len(missing_from_preview)} eligible SKUs omitted from preview. "
+        "Re-run full setup, or review why omitted products cannot be safely migrated.")
     # December 25 RMS product cutoff: new RMS records after the cutoff
     # must be entered into Lightspeed manually, not created by migration.
     # RMS bridge DateCreated is exported as a local ISO date string.
