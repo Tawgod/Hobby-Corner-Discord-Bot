@@ -76,7 +76,7 @@ def error_rows(history, plan, prior_rows=None):
             "Approved Payload JSON": json.dumps(entry["payload"], ensure_ascii=False, separators=(",", ":")),
             "Import Receipt JSON": json.dumps(receipt, ensure_ascii=False, separators=(",", ":")),
         })
-        merged["Review Status"] = merged.get("Review Status") or "HELD — MANUAL REVIEW"
+        merged["Review Status"] = merged.get("Review Status") or "DEFERRED — PO / PRODUCT MANAGER"
         for field, value in preview.items():
             merged["Preview: " + field] = (json.dumps(value, ensure_ascii=False, separators=(",", ":"))
                                              if isinstance(value, (list, dict)) else _text(value))
