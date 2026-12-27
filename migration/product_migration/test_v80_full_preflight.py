@@ -45,6 +45,7 @@ class FirstImportPreflightTests(unittest.TestCase):
 
     def test_december_25_cutoff_protects_new_rms_products(self):
         source = pd.DataFrame({
+            "RMS_SKU": ["A", "B"],
             "RMS_ItemID": ["r1", "r2"],
             "DateCreated": ["2026-12-24T09:30:00", "2026-12-26T10:15:00"],
         })
@@ -52,7 +53,8 @@ class FirstImportPreflightTests(unittest.TestCase):
         statuses = review(base, [{}, {}], self.verify, {"pending":self.entries,"blocked":{}},
             expected_source="hash", source_hash="hash",
             approved_source_manifest={"csv_sha256":"hash"},source_records=source)
-        self.assertEqual([x["Check"] for x in statuses if x["Result"]=="BLOCK"],["Post-cutoff creation guard"])
+        self.assertEqual(set(x["Check"] for x in statuses if x["Result"]=="BLOCK"),
+                         {"Post-cutoff exclusions", "Full eligible product coverage", "Post-cutoff creation guard"})
         source.loc[1,"DateCreated"]="2026-12-25T15:00:00"
         statuses = review(base, [{}, {}], self.verify, {"pending":self.entries,"blocked":{}},
             expected_source="hash", source_hash="hash",
