@@ -1,6 +1,6 @@
 import unittest
 import pandas as pd
-from error_report import error_rows, summarize_error, BASE, VISIBLE
+from error_report import error_rows, summarize_error, BASE, VISIBLE, _read_rows_as_text
 
 
 class ErrorArchiveTests(unittest.TestCase):
@@ -52,6 +52,13 @@ class ErrorArchiveTests(unittest.TestCase):
         self.assertEqual(error_rows(history,self.plan),[])
         self.assertEqual(VISIBLE,["Item Name","SKU","Issue","Lightspeed Product ID"])
         self.assertIn("Approved Payload JSON",BASE)
+
+    def test_numeric_only_sku_is_never_numericised(self):
+        class FakeTab:
+            def get_all_values(self):
+                return [["SKU","Run ID","Status"],["022646708713","TEST-BATCH","ERROR"]]
+        records=_read_rows_as_text(FakeTab())
+        self.assertEqual(records[0]["SKU"],"022646708713")
 
     def test_missing_source_plan_fails_closed(self):
         with self.assertRaisesRegex(RuntimeError,"Missing approved source plan"):
