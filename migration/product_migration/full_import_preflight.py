@@ -47,7 +47,7 @@ def review(preview, payloads, verification, product_audit, *, expected_source, s
             chosen_ids = set(preview["RMS Item ID"].fillna("").astype(str).str.strip()) if "RMS Item ID" in preview else set()
             in_scope = source_ids.isin(chosen_ids)
             selected = source_dates[in_scope]
-            invalid = selected.ne("") & ~selected.str.fullmatch(r"\\d{4}-\\d{2}-\\d{2}")
+            invalid = selected.ne("") & ~selected.str.fullmatch(r"\d{4}-\d{2}-\d{2}")
             new = selected.gt("2026-12-25") & ~invalid
             add("Post-cutoff creation guard", not bool(invalid.any()) and not bool(new.any()),
                 f"{int(new.sum())} preview products created in RMS after 2026-12-25; {int(invalid.sum())} invalid source dates. New products must be entered into Lightspeed manually.")
