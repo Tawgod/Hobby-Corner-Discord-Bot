@@ -1375,6 +1375,47 @@ def select_test_batch(
             raise ValueError("No unique nonblank eligible SKUs remain for the full batch.")
         return eligible.drop(columns=["_sku"]).reset_index(drop=True)
 
+    # Large bounded batches must not use the O(batch_size * candidate_count)
+    # row-by-row representative sampler. This path provides bounded diversity
+    # using vectorized metadata and one randomized pass (no API writes).
+    if size >= 100:
+        keys = eligible["_sku"].str.casefold()
+        # Never choose blank or ambiguous duplicate SKU identities.
+        eligible = eligible.loc[keys.ne("") & ~keys.duplicated(keep=False)].copy()
+        if eligible.empty:
+            raise ValueError("No unique nonblank eligible SKUs remain.")
+        rng = random.Random(random_seed) if random_seed is not None else random.SystemRandom()
+        shuffled = eligible.index.tolist()
+        rng.shuffle(shuffled)
+        categories = eligible.get("LS_Category_Path", pd.Series("", index=eligible.index)).fillna("").astype(str).str.strip().str.casefold()
+        suppliers = eligible.get("LS_Supplier", pd.Series("", index=eligible.index)).fillna("").astype(str).str.strip().str.casefold()
+        images = txt_series(["PictureName", "Picture", "RMS_Picture"]).ne("")
+        web = txt_series(["Web Description", "RMS_WebDescription", "WebDescription"]).ne("")
+        selected, used, covered_categories, covered_suppliers = [], set(), set(), set()
+        # Secure a varied opening slice, then fill uniformly without repeated
+        # dataframe row access. A full-catalog run uses size=None above.
+        diversity_limit = min(size, 128)
+        for idx in shuffled:
+            if len(selected) >= diversity_limit:
+                break
+            category, supplier = categories.at[idx], suppliers.at[idx]
+            if (category and category not in covered_categories
+                    or supplier and supplier not in covered_suppliers
+                    or len(selected) < 6 and (images.at[idx] or web.at[idx])):
+                selected.append(idx)
+                used.add(idx)
+                if category:
+                    covered_categories.add(category)
+                if supplier:
+                    covered_suppliers.add(supplier)
+        for idx in shuffled:
+            if len(selected) >= size:
+                break
+            if idx not in used:
+                selected.append(idx)
+                used.add(idx)
+        return eligible.loc[selected].drop(columns=["_sku"]).reset_index(drop=True)
+
     eligible["_category"] = eligible.get(
         "LS_Category_Path", pd.Series("", index=eligible.index)
     ).fillna("").astype(str).str.strip()
