@@ -89,6 +89,15 @@ class FirstImportPreflightTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             post_cutoff_exceptions(source, ["A"])
 
+    def test_setup_reloads_cutoff_module_before_full_preview(self):
+        p=Path(__file__).with_name("hobby_corner_product_migration.ipynb")
+        cells=json.loads(p.read_text(encoding="utf8"))["cells"]
+        setup="".join(cells[5]["source"])
+        self.assertIn("importlib.reload(full_import_preflight)",setup)
+        self.assertLess(setup.index("importlib.reload(full_import_preflight)"),
+                        setup.index("post_cutoff_exceptions(candidates, retry_skus)"))
+        compile(setup,"migration-setup-bootstrap.py","exec")
+
     def test_notebook_preflight_compiles_and_before_live_cell(self):
         p=Path(__file__).with_name("hobby_corner_product_migration.ipynb")
         cells=json.loads(p.read_text(encoding="utf8"))["cells"]
