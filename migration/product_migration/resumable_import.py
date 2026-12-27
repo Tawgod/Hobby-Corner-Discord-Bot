@@ -97,12 +97,16 @@ def load_plan(path, *, store, source_hash, now=None):
     return body
 
 
-def find_plans(root, *, store, source_hash):
-    """Inspect plans for this source without silently approving a different one."""
+def find_plans(root, *, store, source_hash, now=None):
+    """Inspect plans for this source without silently approving a different one.
+
+    A caller-supplied clock permits deterministic expiry tests. Runtime calls
+    still use the current UTC clock.
+    """
     out = []
     for path in _plan_dir(root).glob("*.json"):
         try:
-            plan = load_plan(path, store=store, source_hash=source_hash)
+            plan = load_plan(path, store=store, source_hash=source_hash, now=now)
             out.append((path, plan))
         except (ValueError, KeyError, RuntimeError, OSError, json.JSONDecodeError):
             continue
