@@ -6,7 +6,7 @@ The notebook owns source manifest/availability checks via existing helpers.
 from collections import Counter
 
 def review(preview, payloads, verification, product_audit, *, expected_source, source_hash,
-           approved_source_manifest, catalogue_size=None):
+           approved_source_manifest, catalogue_size=None, source_records=None):
     items = []
     def add(name, passed, detail):
         items.append({"Check": name, "Result": "PASS" if passed else "BLOCK", "Detail": str(detail)})
@@ -34,6 +34,23 @@ def review(preview, payloads, verification, product_audit, *, expected_source, s
     allowed = set(verification.loc[verification["Verification"].isin(["MISSING_NEW","MISSING_RETRY"]), "SKU"].astype(str)) if "Verification" in verification and "SKU" in verification else set()
     add("Live missing-product coverage", bool(clean) and set(map(str,keys)).issubset(allowed),
         f"{len(allowed)} eligible according to verified live catalogue")
+    # December 25 RMS product cutoff: new RMS records after the cutoff
+    # must be entered into Lightspeed manually, not created by migration.
+    # RMS bridge DateCreated is exported as a local ISO date string.
+    if source_records is not None:
+        required = {"RMS_ItemID", "DateCreated"}
+        if not required.issubset(source_records.columns):
+            add("Post-cutoff creation guard", False, "RMS Item ID or DateCreated missing; cannot assess cutoff.")
+        else:
+            source_ids = source_records["RMS_ItemID"].fillna("").astype(str).str.strip()
+            source_dates = source_records["DateCreated"].fillna("").astype(str).str.slice(0, 10)
+            chosen_ids = set(preview["RMS Item ID"].fillna("").astype(str).str.strip()) if "RMS Item ID" in preview else set()
+            in_scope = source_ids.isin(chosen_ids)
+            selected = source_dates[in_scope]
+            invalid = selected.ne("") & ~selected.str.fullmatch(r"\\d{4}-\\d{2}-\\d{2}")
+            new = selected.gt("2026-12-25") & ~invalid
+            add("Post-cutoff creation guard", not bool(invalid.any()) and not bool(new.any()),
+                f"{int(new.sum())} preview products created in RMS after 2026-12-25; {int(invalid.sum())} invalid source dates. New products must be entered into Lightspeed manually.")
     blocked = set(product_audit.get("blocked", {}))
     pending = product_audit.get("pending", [])
     add("No attempted SKU in pending work", not blocked.intersection(x["preview"]["SKU"].strip().casefold() for x in pending),
