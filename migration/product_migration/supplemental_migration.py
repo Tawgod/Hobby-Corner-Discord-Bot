@@ -32,7 +32,11 @@ def source_codes(row):
 
 
 def activity_old(row, now):
-    dates = [parse_dt(row.get(c)) for c in ("LastSold", "LastReceived")]
+    values = [row.get(c) for c in ("LastSold", "LastReceived")]
+    dates = [parse_dt(v) for v in values]
+    # Nonblank malformed dates are not evidence of inactivity.
+    if any(txt(v) and d is None for v,d in zip(values,dates)):
+        return False
     dates = [x for x in dates if x is not None and x.year >= 2000]
     return not dates or all((now-x).total_seconds()/86400 > 365.25 for x in dates)
 
@@ -56,9 +60,38 @@ def manual_exclusions(flag_values):
     return ids, skus
 
 
+def attempted_identities(root, store):
+    """Read every prior product intent, across plans, by original RMS identity."""
+    from pathlib import Path
+    import json
+    from import_verification import host
+    ids, skus = set(), set()
+    for path in sorted((Path(root)/"Migration Checkpoints").glob("*.jsonl")):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        if not lines:
+            raise RuntimeError("Empty journal: "+path.name)
+        start = json.loads(lines[0])
+        if start.get("event")!="START":
+            raise RuntimeError("Invalid journal: "+path.name)
+        if start.get("store")!=host(store):
+            continue
+        for line in lines[1:]:
+            event=json.loads(line)
+            if event.get("event")!="PRODUCT_INTENT":
+                continue
+            if any(event.get(k)!=start.get(k) for k in ("store","source_sha256","run_id")):
+                raise RuntimeError("Journal context mismatch: "+path.name)
+            if not key(event.get("SKU")):
+                raise RuntimeError("Blank journal SKU: "+path.name)
+            skus.add(key(event["SKU"]))
+            if txt(event.get("RMS Item ID")):
+                ids.add(txt(event["RMS Item ID"]))
+    return ids,skus
+
+
 def plan_candidates(source, verification, live_catalog, flag_values, history,
                     held_skus, *, category_uuid_map, supplier_uuid_map,
-                    brand_uuid_map, default_weight_unit, now=None):
+                    brand_uuid_map, default_weight_unit, now=None, attempted_ids=()):
     """Report every eligible supplemental proposal and explicit reason for holds.
 
     Conservative first pass: any prior write attempt is held until reconciled,
@@ -132,7 +165,7 @@ def plan_candidates(source, verification, live_catalog, flag_values, history,
         if not absent:
             hold("Existing product or unresolved live identity")
             continue
-        if {key(sku),key(proposed)} & (holds | old_skus):
+        if rid in attempted_ids or {key(sku),key(proposed)} & (holds | old_skus):
             hold("Historical write/receipt requires explicit reconciliation")
             continue
         created = txt(row.get("DateCreated"))[:10]
