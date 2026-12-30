@@ -7,7 +7,7 @@ from supplemental_migration import normalize_sku,plan_candidates
 class SupplementalTests(unittest.TestCase):
     def setUp(self):
         self.row={"RMS_ItemID":"1","RMS_SKU":"K+S/001","RMS_Description":"Tube",
-            "DateCreated":"2020-01-01","migration_status":"EXCLUDE","LastSold":"2020-01-01",
+            "RMS_Quantity":"3","DateCreated":"2020-01-01","migration_status":"EXCLUDE","LastSold":"2020-01-01",
             "LastReceived":"2020-01-01","Category_Mapped":True,"Supplier_Mapped":True,
             "LS_Category_Path":"General > No Category","LS_Supplier":"Other",
             "proposed_reorder_point":8,"proposed_restock_level":12}
@@ -49,6 +49,16 @@ class SupplementalTests(unittest.TestCase):
         other=dict(self.row,RMS_ItemID="2",RMS_SKU="KS-001")
         report,preview,_=self.run_plan(rows=[self.row,other])
         self.assertTrue(preview.empty)
+    def test_zero_negative_and_invalid_stock_never_selected(self):
+        for qty in ("0","-1","","NaN","Infinity","bad"):
+            _,preview,_=self.run_plan(rows=[dict(self.row,RMS_Quantity=qty)])
+            self.assertTrue(preview.empty,qty)
+
+    def test_positive_stock_without_sku_change_is_considered(self):
+        _,preview,_=self.run_plan(rows=[dict(self.row,RMS_SKU="ABC123",migration_status="READY")])
+        self.assertEqual(len(preview),1)
+        self.assertEqual(preview.iloc[0]["Reorder Point Proposed"],0)
+
     def test_cutoff(self):
         report,preview,_=self.run_plan(rows=[dict(self.row,DateCreated="2026-12-26")])
         self.assertTrue(preview.empty)
