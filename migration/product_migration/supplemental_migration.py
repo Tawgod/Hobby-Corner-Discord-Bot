@@ -5,6 +5,7 @@ Creation is a separate future approval step.
 """
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 import re
 import pandas as pd
 from analysis import is_intentional_category_exclusion, boolish, parse_dt
@@ -29,6 +30,15 @@ def normalize_sku(value):
 def source_codes(row):
     return {key(x) for x in [row.get("RMS_SKU"), row.get("RMS_UPC"),
                              *txt(row.get("RMS_Aliases")).split("|")] if key(x)}
+
+
+def on_hand(value):
+    """Only a finite, strictly positive RMS quantity is evidence of stock."""
+    try:
+        q = Decimal(txt(value))
+        return q if q.is_finite() else None
+    except (InvalidOperation, ValueError):
+        return None
 
 
 def activity_old(row, now):
@@ -99,7 +109,7 @@ def plan_candidates(source, verification, live_catalog, flag_values, history,
     """
     now = now or datetime.now(timezone.utc)
     required = {"RMS_ItemID","RMS_SKU","DateCreated","migration_status",
-                "LastSold","LastReceived","Category_Mapped","Supplier_Mapped"}
+                "LastSold","LastReceived","Category_Mapped","Supplier_Mapped","RMS_Quantity"}
     if not required.issubset(source.columns):
         raise ValueError("Supplemental source missing: "+str(sorted(required-set(source.columns))))
     if not live_catalog:
@@ -138,18 +148,27 @@ def plan_candidates(source, verification, live_catalog, flag_values, history,
         # Include missing slash-only SKU cases even if the legacy regex permits slash.
         checks = checked.get(rid, [])
         absent = len(checks)==1 and txt(checks[0].get("Verification")).startswith("MISSING_")
-        no_activity = old_activity and status in ("EXCLUDE","REVIEW") and (
-            status=="EXCLUDE" or "activity" in reason.casefold())
-        if not (no_activity or changed):
+        quantity = on_hand(row["RMS_Quantity"])
+        # Owner correction Dec 30: supplemental creation is for remaining
+        # physical stock only, not the historical zero-stock catalog.
+        if not absent:
+            if not changed and not (quantity is not None and quantity > 0):
+                continue
+        elif quantity is not None and quantity <= 0:
             continue
+        no_activity = old_activity or boolish(row.get("aging_stock"))
         report = {"RMS Item ID":rid,"Original SKU":sku,"Proposed SKU":proposed,
                   "Item Name":txt(row.get("RMS_Description")),
                   "Reason":reason,"Original Status":status,
                   "Activity Exclusion":no_activity,"SKU Changed":changed,
+                  "RMS On Hand":txt(row["RMS_Quantity"]),
                   "Decision":"HOLD","Detail":""}
         def hold(detail):
             report["Detail"]=detail
             reports.append(report)
+        if quantity is None or quantity <= 0:
+            hold("RMS on-hand quantity missing, invalid or nonpositive")
+            continue
         if not rid or source_ids[rid]!=1 or not sku or not proposed or not ALLOWED.fullmatch(proposed):
             hold("Invalid/ambiguous source identity or normalized SKU")
             continue
@@ -159,8 +178,8 @@ def plan_candidates(source, verification, live_catalog, flag_values, history,
         if is_intentional_category_exclusion(row.get("RMS_Department"),row.get("RMS_Category")) or txt(row.get("Supplier_Discovery_Status"))=="DISPOSITION_SKIPPED":
             hold("Explicit supplier/category exclusion")
             continue
-        if changed and status=="EXCLUDE" and not no_activity:
-            hold("SKU correction alone cannot override another exclusion")
+        if status=="EXCLUDE" and not no_activity:
+            hold("Positive stock cannot override another exclusion")
             continue
         if not absent:
             hold("Existing product or unresolved live identity")
@@ -197,9 +216,9 @@ def plan_candidates(source, verification, live_catalog, flag_values, history,
         row["RMS_SKU"]=proposed
         row["RMS_Aliases"]="|".join(aliases)
         row["Opening_Inventory_To_Import"]=0
-        if no_activity:
-            row["proposed_reorder_point"]=0
-            row["proposed_restock_level"]=0
+        # All supplemental stock arrivals default to no automatic replenishment.
+        row["proposed_reorder_point"]=0
+        row["proposed_restock_level"]=0
         internal = [x.strip() for x in re.split(r"\s*\|\s*|,",txt(row.get("Migration_Flags"))) if x.strip()]
         if no_activity and "Aging Stock" not in internal:
             internal.append("Aging Stock")
@@ -220,6 +239,7 @@ def plan_candidates(source, verification, live_catalog, flag_values, history,
             record["Original RMS SKU"]=sku
             record["Supplemental Reason"]=reason
             record["Activity Exclusion"]=no_activity
+            record["RMS On Hand (Eligibility Only)"]=str(quantity)
             prepared.append(record)
             payloads.append(payload)
         except (ValueError,TypeError,KeyError) as exc:
