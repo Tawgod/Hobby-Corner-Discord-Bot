@@ -1,0 +1,202 @@
+"""Read-only supplemental migration candidate planner.
+
+Does not mutate RMS, Lightspeed, the input dataframes, or historical journals.
+Creation is a separate future approval step.
+"""
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+import re
+import pandas as pd
+from analysis import is_intentional_category_exclusion, boolish, parse_dt
+from test_harness import build_test_preview
+
+CUTOFF = "2026-12-25"
+ALLOWED = re.compile(r"[a-zA-Z0-9_()#|.\-]+")
+
+
+def txt(value):
+    return "" if value is None or pd.isna(value) else str(value).strip()
+
+
+def key(value):
+    return txt(value).casefold()
+
+
+def normalize_sku(value):
+    return txt(value).replace("+", "").replace("&", "").replace("/", "-")
+
+
+def source_codes(row):
+    return {key(x) for x in [row.get("RMS_SKU"), row.get("RMS_UPC"),
+                             *txt(row.get("RMS_Aliases")).split("|")] if key(x)}
+
+
+def activity_old(row, now):
+    dates = [parse_dt(row.get(c)) for c in ("LastSold", "LastReceived")]
+    dates = [x for x in dates if x is not None and x.year >= 2000]
+    return not dates or all((now-x).total_seconds()/86400 > 365.25 for x in dates)
+
+
+def manual_exclusions(flag_values):
+    """Read raw sheet strings; match by stable RMS ID and original SKU."""
+    if not flag_values:
+        raise ValueError("Flagged Items review sheet required.")
+    headers = flag_values[0]
+    required = {"RMS Item ID", "SKU", "Review Status"}
+    if not required.issubset(headers) or len(headers)!=len(set(headers)):
+        raise ValueError("Flagged Items review headers missing or ambiguous.")
+    ids, skus = set(), set()
+    for cells in flag_values[1:]:
+        row = dict(zip(headers,cells))
+        if key(row.get("Review Status")) == "do not migrate":
+            if txt(row.get("RMS Item ID")):
+                ids.add(txt(row["RMS Item ID"]))
+            if key(row.get("SKU")):
+                skus.add(key(row["SKU"]))
+    return ids, skus
+
+
+def plan_candidates(source, verification, live_catalog, flag_values, history,
+                    held_skus, *, category_uuid_map, supplier_uuid_map,
+                    brand_uuid_map, default_weight_unit, now=None):
+    """Report every eligible supplemental proposal and explicit reason for holds.
+
+    Conservative first pass: any prior write attempt is held until reconciled,
+    including attempts whose SKU would change. No existing product is edited.
+    """
+    now = now or datetime.now(timezone.utc)
+    required = {"RMS_ItemID","RMS_SKU","DateCreated","migration_status",
+                "LastSold","LastReceived","Category_Mapped","Supplier_Mapped"}
+    if not required.issubset(source.columns):
+        raise ValueError("Supplemental source missing: "+str(sorted(required-set(source.columns))))
+    if not live_catalog:
+        raise ValueError("Complete nonempty live catalog required.")
+    excluded_ids, excluded_skus = manual_exclusions(flag_values)
+    old_skus = {key(x) for x in history["SKU"] if key(x)}
+    holds = {key(x) for x in held_skus}
+    owners = defaultdict(set)
+    live = defaultdict(set)
+    source_ids = Counter(txt(x) for x in source["RMS_ItemID"])
+    for _, row in source.iterrows():
+        rid = txt(row["RMS_ItemID"])
+        for code in source_codes(row) | {key(normalize_sku(row["RMS_SKU"]))}:
+            if code:
+                owners[code].add(rid)
+    for product in live_catalog:
+        if product.get("deleted_at"):
+            continue
+        pid = txt(product["id"])
+        for c in [product["sku"], *[x["code"] for x in product["product_codes"] or []]]:
+            if key(c):
+                live[key(c)].add(pid)
+    checked = defaultdict(list)
+    for _, row in verification.iterrows():
+        checked[txt(row.get("RMS Item ID"))].append(row)
+    reports, prepared, payloads = [], [], []
+    for _, original in source.iterrows():
+        row = original.copy()
+        rid, sku = txt(row["RMS_ItemID"]), txt(row["RMS_SKU"])
+        proposed = normalize_sku(sku)
+        changed = proposed != sku
+        reason = txt(row.get("review_reason"))
+        status = txt(row["migration_status"])
+        old_activity = activity_old(row, now)
+        flags0 = txt(row.get("Migration_Review_Flags"))
+        # Include missing slash-only SKU cases even if the legacy regex permits slash.
+        checks = checked.get(rid, [])
+        absent = len(checks)==1 and txt(checks[0].get("Verification")).startswith("MISSING_")
+        no_activity = old_activity and status in ("EXCLUDE","REVIEW") and (
+            status=="EXCLUDE" or "activity" in reason.casefold())
+        if not (no_activity or changed):
+            continue
+        report = {"RMS Item ID":rid,"Original SKU":sku,"Proposed SKU":proposed,
+                  "Item Name":txt(row.get("RMS_Description")),
+                  "Reason":reason,"Original Status":status,
+                  "Activity Exclusion":no_activity,"SKU Changed":changed,
+                  "Decision":"HOLD","Detail":""}
+        def hold(detail):
+            report["Detail"]=detail
+            reports.append(report)
+        if not rid or source_ids[rid]!=1 or not sku or not proposed or not ALLOWED.fullmatch(proposed):
+            hold("Invalid/ambiguous source identity or normalized SKU")
+            continue
+        if rid in excluded_ids or {key(sku),key(proposed)} & excluded_skus:
+            hold("Explicit Do Not Migrate decision")
+            continue
+        if is_intentional_category_exclusion(row.get("RMS_Department"),row.get("RMS_Category")) or txt(row.get("Supplier_Discovery_Status"))=="DISPOSITION_SKIPPED":
+            hold("Explicit supplier/category exclusion")
+            continue
+        if changed and status=="EXCLUDE" and not no_activity:
+            hold("SKU correction alone cannot override another exclusion")
+            continue
+        if not absent:
+            hold("Existing product or unresolved live identity")
+            continue
+        if {key(sku),key(proposed)} & (holds | old_skus):
+            hold("Historical write/receipt requires explicit reconciliation")
+            continue
+        created = txt(row.get("DateCreated"))[:10]
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}",created) or parse_dt(created) is None or created > CUTOFF:
+            hold("Missing/invalid creation date or post-cutoff product")
+            continue
+        if not boolish(row["Category_Mapped"]) or not boolish(row["Supplier_Mapped"]):
+            hold("Unresolved category or supplier destination")
+            continue
+        if "barcode_identity_conflict" in flags0:
+            hold("Conflicting barcode identity")
+            continue
+        # Original code must remain unowned too; do not recreate a renamed product.
+        codes = source_codes(row) | {key(proposed)}
+        if any(owners[c]-{rid} for c in codes) or any(live[c] for c in codes):
+            hold("Original/proposed SKU, barcode or alias collision")
+            continue
+        # Preserve other identifiers; remove only the original SKU if repeated as alias.
+        # If another alias is unsupported, hold rather than silently modifying it.
+        aliases = [x.strip() for x in txt(row.get("RMS_Aliases")).split("|") if x.strip()]
+        if changed:
+            aliases = [x for x in aliases if key(x)!=key(sku)]
+        if any(not ALLOWED.fullmatch(x) for x in aliases) or (txt(row.get("RMS_UPC")) and not ALLOWED.fullmatch(txt(row.get("RMS_UPC")))):
+            hold("Unsupported alternate product code; review without rewriting barcode")
+            continue
+        if changed and key(row.get("RMS_UPC"))==key(sku):
+            hold("Original SKU is also stored as barcode; review explicitly")
+            continue
+        row["RMS_SKU"]=proposed
+        row["RMS_Aliases"]="|".join(aliases)
+        row["Opening_Inventory_To_Import"]=0
+        if no_activity:
+            row["proposed_reorder_point"]=0
+            row["proposed_restock_level"]=0
+        internal = [x.strip() for x in re.split(r"\s*\|\s*|,",txt(row.get("Migration_Flags"))) if x.strip()]
+        if no_activity and "Aging Stock" not in internal:
+            internal.append("Aging Stock")
+        if (changed or flags0 or not no_activity) and "Needs Review" not in internal:
+            internal.append("Needs Review")
+        row["Migration_Flags"]=", ".join(internal)
+        try:
+            preview, built=build_test_preview(pd.DataFrame([row]),category_uuid_map,supplier_uuid_map,
+                        brand_uuid_map=brand_uuid_map,default_weight_unit=default_weight_unit)
+            if not preview.iloc[0]["Supplier UUID"] or not preview.iloc[0]["Category UUID"]:
+                raise ValueError("Missing destination UUID")
+            payload=built[0]
+            payload["_migration_flags"]=internal
+            import json
+            record=preview.iloc[0].to_dict()
+            record["Payload JSON"]=json.dumps(payload,ensure_ascii=False,separators=(",",":"))
+            record["Migration Flags"]=" | ".join(internal)
+            record["Original RMS SKU"]=sku
+            record["Supplemental Reason"]=reason
+            record["Activity Exclusion"]=no_activity
+            prepared.append(record)
+            payloads.append(payload)
+        except (ValueError,TypeError,KeyError) as exc:
+            hold("Payload validation: "+str(exc))
+            continue
+        report["Decision"]="READY_FOR_REVIEW"
+        report["Detail"]="No live code owner; candidate only, no writes"
+        reports.append(report)
+    preview=pd.DataFrame(prepared)
+    if len(preview):
+        import uuid
+        preview["Run ID"]="SUPPLEMENTAL-"+uuid.uuid4().hex[:12].upper()
+    return pd.DataFrame(reports),preview,payloads
