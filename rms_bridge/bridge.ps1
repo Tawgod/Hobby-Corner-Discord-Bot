@@ -1,10 +1,11 @@
 param(
-  [ValidateSet("test","schema","product-schema","database-schema","database-tables","database-access","database-relations","migration-discovery","product-web-diagnostic","table-preview","table-count","customers-preview","product-export","snapshot")]
+  [ValidateSet("test","schema","product-schema","database-schema","database-tables","database-access","database-relations","migration-discovery","product-web-diagnostic","table-preview","table-count","customers-preview","customers-export","product-export","snapshot")]
   [string]$Action = "test",
   [string]$ConfigPath = "$PSScriptRoot\config.json",
   [string]$TableName = "",
   [int]$PreviewRows = 25,
-  [string]$ProductExportPath = "$PSScriptRoot\exports\HCDB Test Items.csv"
+  [string]$ProductExportPath = "$PSScriptRoot\exports\HCDB Test Items.csv",
+  [string]$CustomerExportPath = "$PSScriptRoot\exports\RMS Customers.csv"
 )
 
 $ErrorActionPreference = "Stop"
@@ -100,6 +101,40 @@ SELECT
     C.TotalSavings,
     C.CurrentDiscount    AS LegacyDiscount,
     C.Vouchers,
+    C.LastUpdated
+FROM Customer C
+ORDER BY C.ID;
+"@
+
+# Customer export for the LS: importer "Customers" tab. Read-only. Column names match what
+# RMS Migration Engine.gs reads; money is cast to two decimals so balances parse exactly.
+$customerExportQuery = @"
+SELECT
+    C.ID                                       AS RMSCustomerID,
+    C.FirstName,
+    C.LastName,
+    C.Company,
+    C.Title,
+    C.EmailAddress,
+    C.PhoneNumber,
+    C.FaxNumber,
+    C.Address,
+    C.Address2,
+    C.City,
+    C.State,
+    C.Zip,
+    C.Country,
+    C.TaxNumber,
+    C.TaxExempt,
+    CAST(C.AccountBalance AS decimal(14,2))    AS AccountBalance,
+    CAST(C.TotalSales AS decimal(14,2))        AS TotalSales,
+    C.AccountOpened,
+    C.LastVisit,
+    C.TotalVisits,
+    CAST(C.TotalSavings AS decimal(14,2))      AS TotalSavings,
+    C.CurrentDiscount,
+    CAST(C.Vouchers AS decimal(14,2))          AS Vouchers,
+    C.Employee,
     C.LastUpdated
 FROM Customer C
 ORDER BY C.ID;
@@ -490,6 +525,23 @@ ORDER BY ChildSchema,ChildTable,ForeignKeyName,fkc.constraint_column_id;
     $safeTable=Resolve-SafeTableName $TableName
     Write-Host "Previewing TOP $PreviewRows rows from $TableName" -ForegroundColor Green
     Invoke-SqlRows "SELECT TOP $PreviewRows * FROM $safeTable;" | Format-Table -AutoSize
+  }
+
+  "customers-export" {
+    $exportDir = Split-Path -Parent $CustomerExportPath
+    if (-not (Test-Path $exportDir)) {
+      New-Item -ItemType Directory -Path $exportDir -Force | Out-Null
+    }
+    Write-Host "Reading RMS customers (read-only)..." -ForegroundColor Cyan
+    $rows = @(Invoke-SqlRows $customerExportQuery)
+    $ids = @($rows | ForEach-Object { [string]$_.RMSCustomerID })
+    $unique = @($ids | Sort-Object -Unique).Count
+    Write-Host "Customers read: $($rows.Count); unique RMS IDs: $unique" -ForegroundColor Green
+    if ($unique -ne $rows.Count) { throw "Repeated RMS customer IDs; no file written." }
+    $rows | Export-Csv -Path $CustomerExportPath -NoTypeInformation -Encoding UTF8
+    $file = Get-Item $CustomerExportPath
+    Write-Host "Wrote $($file.FullName) ($($file.Length) bytes)" -ForegroundColor Green
+    Write-Host "Import it over the LS: importer Customers tab with 'Convert text to numbers, dates and formulas' turned OFF (keeps ZIP codes and IDs as typed)."
   }
 
   "product-export" {
